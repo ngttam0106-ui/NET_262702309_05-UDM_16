@@ -1,0 +1,5 @@
+{
+  "server_host": "0.0.0.0",
+  "client_connect_host": "127.0.0.1",
+  "port": 5555
+}

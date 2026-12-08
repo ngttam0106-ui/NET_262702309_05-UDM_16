@@ -1,0 +1,33 @@
+from enum import Enum
+
+HOST = "127.0.0.1"
+PORT = 5555
+BOARD_SIZE = 15
+TURN_TIME_LIMIT = 30      # 30 giây/lượt
+RECONNECT_TIMEOUT = 45    # 45 giây giữ ghế khi mất kết nối
+
+
+class MsgType(str, Enum):
+    LOGIN = "LOGIN"
+    LOGIN_OK = "LOGIN_OK"
+    ERROR = "ERROR"
+    ONLINE_LIST = "ONLINE_LIST"
+    ROOM_LIST = "ROOM_LIST"
+    CHALLENGE_REQ = "CHALLENGE_REQ"
+    CHALLENGE_RES = "CHALLENGE_RES"
+    GAME_START = "GAME_START"
+    MOVE = "MOVE"
+    BOARD_UPDATE = "BOARD_UPDATE"
+    TURN_TIMER = "TURN_TIMER"
+    GAME_OVER = "GAME_OVER"
+    SPECTATE_JOIN = "SPECTATE_JOIN"
+    SPECTATE_LEAVE = "SPECTATE_LEAVE"
+    FULL_STATE_SYNC = "FULL_STATE_SYNC"
+    RECONNECT = "RECONNECT"
+
+
+class PlayerRole(str, Enum):
+    NONE = "NONE"
+    PLAYER_X = "X"
+    PLAYER_O = "O"
+    SPECTATOR = "SPECTATOR"
