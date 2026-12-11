@@ -79,6 +79,9 @@ class CaroServer:
             )
             return None
 
+        reconnected_player: Player | None = None
+        reconnected_room: GameRoom | None = None
+
         with self.lock:
             existing = self.players.get(username)
             # Khôi phục kết nối nếu người chơi đang trong thời gian giữ ghế 45s của phòng đấu
@@ -87,22 +90,28 @@ class CaroServer:
                 if room and room.is_active:
                     existing.channel = channel
                     existing.is_connected = True
+                    reconnected_player = existing
+                    reconnected_room = room
+
+            if reconnected_player is None:
+                if existing is not None and existing.is_connected:
                     channel.send_packet(
-                        Packet(MsgType.LOGIN_OK, {"username": username, "reconnected": True})
+                        Packet(MsgType.ERROR, {"msg": f"Tên '{username}' đã có người sử dụng."})
                     )
-                    if hasattr(room, "handle_reconnect"):
-                        room.handle_reconnect(existing)
-                    print(f"[RECONNECT] '{username}' đã quay lại phòng {room.room_id}.")
-                    return existing
+                    return None
 
-            if existing is not None and existing.is_connected:
-                channel.send_packet(
-                    Packet(MsgType.ERROR, {"msg": f"Tên '{username}' đã có người sử dụng."})
-                )
-                return None
+                player = Player(username=username, channel=channel)
+                self.players[username] = player
 
-            player = Player(username=username, channel=channel)
-            self.players[username] = player
+        if reconnected_player is not None and reconnected_room is not None:
+            channel.send_packet(
+                Packet(MsgType.LOGIN_OK, {"username": username, "reconnected": True})
+            )
+            if hasattr(reconnected_room, "handle_reconnect"):
+                reconnected_room.handle_reconnect(reconnected_player)
+            print(f"[RECONNECT] '{username}' đã quay lại phòng {reconnected_room.room_id}.")
+            self.broadcast_online_list()
+            return reconnected_player
 
         channel.send_packet(Packet(MsgType.LOGIN_OK, {"username": username}))
         print(f"[LOGIN] '{username}' đã vào sảnh.")
@@ -212,10 +221,12 @@ class CaroServer:
             room = self.rooms.get(player.room_id or "")
 
             if room is None or not room.is_active:
-                self.players.pop(player.username, None)
+                if self.players.get(player.username) is player:
+                    self.players.pop(player.username, None)
             elif player.role == PlayerRole.SPECTATOR:
                 room.remove_spectator(player)
-                self.players.pop(player.username, None)
+                if self.players.get(player.username) is player:
+                    self.players.pop(player.username, None)
             else:
                 if hasattr(room, "handle_disconnect"):
                     room.handle_disconnect(player)
@@ -225,22 +236,12 @@ class CaroServer:
 
     def broadcast_online_list(self) -> None:
         with self.lock:
-            users = []
-            for p in self.players.values():
-                if not p.is_connected:
-                    continue
-                if p.room_id is None:
-                    status = "Rảnh"
-                elif p.role == PlayerRole.SPECTATOR:
-                    status = "Đang xem"
-                else:
-                    status = "Đang đấu"
-                users.append({"username": p.username, "status": status})
+            online_players = [p for p in self.players.values() if p.is_connected]
+            users = [p.to_dict() for p in online_players]
 
-            pkt = Packet(MsgType.ONLINE_LIST, {"users": users})
-            for p in list(self.players.values()):
-                if p.is_connected:
-                    p.send(pkt)
+        pkt = Packet(MsgType.ONLINE_LIST, {"users": users})
+        for p in online_players:
+            p.send(pkt)
 
     def broadcast_room_list(self) -> None:
         with self.lock:
