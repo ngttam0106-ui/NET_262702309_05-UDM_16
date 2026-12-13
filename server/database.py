@@ -32,4 +32,10 @@ class MatchRepository:
             )
 
     def get_recent_matches(self, limit: int = 20) -> list[dict]:
-        return []
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM matches ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
