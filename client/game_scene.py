@@ -6,19 +6,25 @@ from common.packet import Packet
 MARGIN = 30      # lề trái / phải / dưới của bàn cờ
 TOP = 60         # lề trên, chừa chỗ cho dòng "Phong dau"
 PANEL_W = 240    # bề rộng vùng thông tin bên phải
+
 LINE = (120, 110, 90)      # màu đường lưới
 HOVER = (255, 230, 150)    # màu ô đang trỏ chuột
+X_COLOR = (200, 40, 40)    # màu quân X
+O_COLOR = (40, 80, 200)    # màu quân O
+TEXT = (20, 20, 20)        # màu chữ
 
 
 class GameScene(BaseScene):                             
-    def __init__(self, app, init_data: dict):           
-        super().__init__(app)                           
+    def __init__(self, app, init_data: dict):          
+        super().__init__(app)                          
         self.font = pygame.font.SysFont("arial", 20)    
         self.room_id = init_data.get("room_id", "")     
         self.grid = [["" for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]  
         self.is_spectator: bool = init_data.get("is_spectator", False)            
 
-       # ô đang được trỏ chuột, dạng (row, col) hoặc None
+        # font nhỏ cho nhãn số hàng/cột
+        self.small_font = pygame.font.SysFont("arial", 12)
+        # ô đang được trỏ chuột, dạng (row, col) hoặc None
         self.hover = None
 
     # Tính cạnh một ô sao cho bàn cờ vừa khít cửa sổ
@@ -42,7 +48,7 @@ class GameScene(BaseScene):
 
     def handle_event(self, event: pygame.event.Event) -> None:   
         if self.is_spectator:                                     
-            return                                               
+            return                                                
 
         # bắt chuột di chuyển để tô ô đang trỏ
         if event.type == pygame.MOUSEMOTION:
@@ -54,7 +60,7 @@ class GameScene(BaseScene):
                 print(f"Click ô (row={cell[0]}, col={cell[1]})")
 
     def handle_packet(self, packet: Packet) -> None:             
-        pass                                                      
+        pass                                                     
 
     def update(self, dt: float) -> None:                          
         pass                                                      
@@ -79,3 +85,36 @@ class GameScene(BaseScene):
             py = TOP + i * cell
             pygame.draw.line(screen, LINE, (MARGIN, py), (MARGIN + board_px, py), 1)
             pygame.draw.line(screen, LINE, (px, TOP), (px, TOP + board_px), 1)
+
+        # nhãn số hàng/cột, cứ 5 ô ghi một lần
+        for i in range(0, BOARD_SIZE, 5):
+            label = self.small_font.render(str(i), True, TEXT)
+            cx = MARGIN + i * cell + cell // 2 - label.get_width() // 2
+            cy = TOP + i * cell + cell // 2 - label.get_height() // 2
+            screen.blit(label, (cx, TOP - 16))
+            screen.blit(label, (MARGIN - 22, cy))
+
+        # vẽ quân cờ có trong self.grid
+        for r in range(BOARD_SIZE):
+            for c in range(BOARD_SIZE):
+                if self.grid[r][c]:
+                    self._draw_piece(screen, r, c, self.grid[r][c], cell)
+
+        # thông tin bên phải bàn cờ
+        side_x = MARGIN * 2 + board_px
+        if self.is_spectator:
+            screen.blit(self.font.render("Che do KHAN GIA", True, X_COLOR), (side_x, TOP))
+        elif self.hover:
+            info = f"O: ({self.hover[0]}, {self.hover[1]})"
+            screen.blit(self.font.render(info, True, TEXT), (side_x, TOP))
+
+    #  vẽ một quân X hoặc O tại ô (row, col)
+    def _draw_piece(self, screen, row, col, mark, cell):
+        x = MARGIN + col * cell
+        y = TOP + row * cell
+        pad = max(3, cell // 5)
+        if mark == "X":
+            pygame.draw.line(screen, X_COLOR, (x + pad, y + pad), (x + cell - pad, y + cell - pad), 3)
+            pygame.draw.line(screen, X_COLOR, (x + cell - pad, y + pad), (x + pad, y + cell - pad), 3)
+        else:
+            pygame.draw.circle(screen, O_COLOR, (x + cell // 2, y + cell // 2), cell // 2 - pad, 3)
