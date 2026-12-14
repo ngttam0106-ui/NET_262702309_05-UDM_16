@@ -1,356 +1,127 @@
 import pygame
 
-# Bảng màu cơ bản cho giao diện
-BG_COLOR = (30, 34, 45)
-PANEL_COLOR = (42, 48, 62)
-ROW_COLOR = (52, 60, 78)
-ROW_HOVER_COLOR = (63, 73, 94)
-INPUT_BG = (22, 25, 34)
-
-WHITE = (245, 245, 245)
-GRAY = (160, 170, 185)
-BLUE = (59, 130, 246)
-BLUE_HOVER = (37, 99, 235)
-GREEN = (34, 197, 94)
-ORANGE = (245, 158, 11)
-RED = (239, 68, 68)
-
 
 class LobbyScene:
-    def __init__(self, width=900, height=600):
+    def __init__(self, width=800, height=600):
         self.width = width
         self.height = height
+        self.font = pygame.font.SysFont("arial", 20)
+        self.title_font = pygame.font.SysFont("arial", 28, bold=True)
 
-        # Font chữ (dùng Arial để hiển thị tốt tiếng Việt trên Windows)
-        self.font_title = pygame.font.SysFont("arial", 28, bold=True)
-        self.font_heading = pygame.font.SysFont("arial", 18, bold=True)
-        self.font_text = pygame.font.SysFont("arial", 16)
-        self.font_small = pygame.font.SysFont("arial", 14)
+        # 1. Dữ liệu nhập Username
+        self.username = ""
+        self.is_logged_in = False
+        self.message = "Nhập tên của bạn rồi bấm Vào sảnh"
 
-        # Trạng thái nhập username
-        self.username_input = ""
-        self.my_username = None  # Lưu tên sau khi server xác nhận
-        self.input_active = True
-        self.status_msg = "Nhập tên của bạn để vào sảnh chờ."
-        self.status_color = GRAY
+        # 2. Danh sách người chơi online: [{"name": "An", "status": "idle"}, ...]
+        self.players = []
+        self.challenge_buttons = []  # Lưu danh sách (Rect, tên_đối_thủ)
 
-        # Danh sách người chơi online: [{"username": "An", "status": "idle"}, ...]
-        self.online_players = []
-        self.scroll_y = 0
-        self.action_buttons = []  # Lưu tọa độ các nút Thách đấu / Xem trận mỗi frame
+        # Khung ô nhập tên và nút Vào sảnh
+        self.input_box = pygame.Rect(50, 100, 300, 40)
+        self.join_btn = pygame.Rect(370, 100, 120, 40)
 
-        # Trạng thái lời mời thách đấu nhận được từ người khác
-        self.incoming_challenger = None
-
-        # Các vùng khung giao diện (Rect)
-        self.input_rect = pygame.Rect(60, 125, 320, 40)
-        self.join_btn_rect = pygame.Rect(395, 125, 120, 40)
-        self.list_area = pygame.Rect(60, 225, width - 120, 325)
-
-        # Nút chấp nhận / từ chối khi có lời mời
-        self.accept_btn_rect = pygame.Rect(width - 265, 25, 95, 35)
-        self.decline_btn_rect = pygame.Rect(width - 160, 25, 85, 35)
-
-        # Các hàm callback để phần Network (client) gắn vào
-        self.on_submit_username = None     # callback(username)
-        self.on_challenge_player = None    # callback(target_username)
-        self.on_spectate_player = None     # callback(target_username)
-        self.on_reply_challenge = None     # callback(challenger_name, is_accepted)
+        # Các hàm nối với phần mạng (Socket)
+        self.on_login = None       # Gọi khi bấm Vào sảnh: on_login(username)
+        self.on_challenge = None   # Gọi khi bấm Thách đấu: on_challenge(target_name)
 
         pygame.key.start_text_input()
 
-    # ==========================================================
-    # CÁC HÀM ĐỂ PHẦN MẠNG (CLIENT SOCKET) GỌI CẬP NHẬT UI
-    # ==========================================================
-    def set_login_success(self, username):
-        """Gọi hàm này khi Server trả về gói tin đăng ký tên thành công."""
-        self.my_username = username
-        self.username_input = username
-        self.input_active = False
-        self.status_msg = f"Đã vào sảnh với tên: {username}"
-        self.status_color = GREEN
+    def set_players(self, players):
+        """Gọi hàm này khi Server gửi danh sách người chơi online về."""
+        self.players = players
 
-    def set_login_error(self, error_text):
-        """Gọi hàm này khi tên bị trùng hoặc không hợp lệ."""
-        self.status_msg = f"Lỗi: {error_text}"
-        self.status_color = RED
+    def set_logged_in(self, username):
+        """Gọi hàm này khi Server xác nhận tên hợp lệ."""
+        self.username = username
+        self.is_logged_in = True
+        self.message = f"Xin chào, {username}!"
 
-    def update_online_players(self, players_list):
-        """Cập nhật danh sách người chơi online mới nhất từ Server."""
-        self.online_players = players_list
-
-    def set_incoming_challenge(self, challenger_name):
-        """Hiển thị thông báo khi có người mời thách đấu."""
-        self.incoming_challenger = challenger_name
-
-    # ==========================================================
-    # XỬ LÝ SỰ KIỆN CHUỘT & BÀN PHÍM
-    # ==========================================================
     def handle_event(self, event):
-        # 1. Xử lý click chuột
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            pos = event.pos
+        # Gõ chữ từ bàn phím (hỗ trợ tiếng Việt)
+        if event.type == pygame.TEXTINPUT and not self.is_logged_in:
+            if len(self.username) < 15:
+                self.username += event.text
 
-            # Nếu đang có lời mời thách đấu thì ưu tiên xử lý 2 nút này
-            if self.incoming_challenger:
-                if self.accept_btn_rect.collidepoint(pos):
-                    challenger = self.incoming_challenger
-                    self.incoming_challenger = None
-                    if self.on_reply_challenge:
-                        self.on_reply_challenge(challenger, True)
-                    return
-                elif self.decline_btn_rect.collidepoint(pos):
-                    challenger = self.incoming_challenger
-                    self.incoming_challenger = None
-                    if self.on_reply_challenge:
-                        self.on_reply_challenge(challenger, False)
-                    return
-
-            # Click vào ô nhập username (chỉ cho nhập khi chưa đăng nhập)
-            if self.my_username is None:
-                self.input_active = self.input_rect.collidepoint(pos)
-
-            # Click nút "Vào sảnh"
-            if self.join_btn_rect.collidepoint(pos) and self.my_username is None:
-                self._submit_username()
-
-            # Click vào nút "Thách đấu" hoặc "Xem trận" trong danh sách
-            if self.list_area.collidepoint(pos):
-                for btn_rect, target_user, action in self.action_buttons:
-                    if btn_rect.collidepoint(pos):
-                        if self.my_username is None:
-                            self.status_msg = "Bạn cần nhập username trước!"
-                            self.status_color = ORANGE
-                            return
-
-                        if action == "challenge":
-                            self.status_msg = f"Đã gửi lời mời tới {target_user}..."
-                            self.status_color = BLUE
-                            if self.on_challenge_player:
-                                self.on_challenge_player(target_user)
-                        elif action == "spectate":
-                            self.status_msg = f"Đang vào xem trận của {target_user}..."
-                            self.status_color = ORANGE
-                            if self.on_spectate_player:
-                                self.on_spectate_player(target_user)
-
-        # 2. Cuộn danh sách bằng con lăn chuột
-        elif event.type == pygame.MOUSEWHEEL:
-            if self.list_area.collidepoint(pygame.mouse.get_pos()):
-                self.scroll_y -= event.y * 25
-                max_scroll = max(0, len(self.online_players) * 58 - self.list_area.height)
-                self.scroll_y = max(0, min(self.scroll_y, max_scroll))
-
-        # 3. Nhập văn bản (hỗ trợ gõ tiếng Việt có dấu)
-        elif event.type == pygame.TEXTINPUT and self.input_active and self.my_username is None:
-            if len(self.username_input) < 16:
-                self.username_input += event.text
-
-        # 4. Phím Backspace và Enter
-        elif event.type == pygame.KEYDOWN and self.input_active and self.my_username is None:
+        # Xóa chữ (Backspace) hoặc nhấn Enter
+        elif event.type == pygame.KEYDOWN and not self.is_logged_in:
             if event.key == pygame.K_BACKSPACE:
-                self.username_input = self.username_input[:-1]
+                self.username = self.username[:-1]
             elif event.key == pygame.K_RETURN:
-                self._submit_username()
+                self._submit_login()
 
-    def _submit_username(self):
-        name = self.username_input.strip()
+        # Click chuột
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.join_btn.collidepoint(event.pos) and not self.is_logged_in:
+                self._submit_login()
+
+            for btn_rect, target_name in self.challenge_buttons:
+                if btn_rect.collidepoint(event.pos):
+                    if not self.is_logged_in:
+                        self.message = "Bạn cần nhập username trước!"
+                    else:
+                        self.message = f"Đã gửi lời mời tới {target_name}!"
+                        if self.on_challenge:
+                            self.on_challenge(target_name)
+
+    def _submit_login(self):
+        name = self.username.strip()
         if len(name) < 2:
-            self.status_msg = "Username phải có ít nhất 2 ký tự!"
-            self.status_color = ORANGE
+            self.message = "Tên phải có ít nhất 2 ký tự!"
             return
 
-        if self.on_submit_username:
-            self.on_submit_username(name)
+        if self.on_login:
+            self.on_login(name)
         else:
-            # Nếu chạy test giao diện độc lập chưa nối server
-            self.set_login_success(name)
+            self.set_logged_in(name)
 
-    def update(self, dt):
-        pass
-
-    # ==========================================================
-    # VẼ GIAO DIỆN LÊN MÀN HÌNH
-    # ==========================================================
     def draw(self, screen):
-        screen.fill(BG_COLOR)
+        screen.fill((30, 34, 45))
 
-        # Tiêu đề game
-        title_surf = self.font_title.render("GAME CARO TRỰC TUYẾN", True, WHITE)
-        screen.blit(title_surf, (45, 25))
+        # Tiêu đề
+        title = self.title_font.render("SẢNH CHỜ CARO ONLINE", True, (255, 255, 255))
+        screen.blit(title, (50, 30))
 
-        # Banner thông báo nếu có người mời thách đấu
-        if self.incoming_challenger:
-            self._draw_challenge_banner(screen)
+        # --- PHẦN 1: Ô NHẬP USERNAME ---
+        pygame.draw.rect(screen, (255, 255, 255), self.input_box, border_radius=5)
+        display_text = self.username if self.username else "Nhập username..."
+        text_color = (0, 0, 0) if self.username else (150, 150, 150)
+        txt_surf = self.font.render(display_text, True, text_color)
+        screen.blit(txt_surf, (self.input_box.x + 10, self.input_box.y + 8))
 
-        # Khung 1: Nhập username
-        self._draw_username_box(screen)
+        # Nút Vào sảnh
+        btn_color = (100, 100, 100) if self.is_logged_in else (59, 130, 246)
+        pygame.draw.rect(screen, btn_color, self.join_btn, border_radius=5)
+        btn_label = "Đã vào" if self.is_logged_in else "Vào sảnh"
+        btn_surf = self.font.render(btn_label, True, (255, 255, 255))
+        screen.blit(btn_surf, btn_surf.get_rect(center=self.join_btn.center))
 
-        # Khung 2: Danh sách người chơi online
-        self._draw_online_list(screen)
+        # Dòng thông báo bên cạnh nút
+        msg_surf = self.font.render(self.message, True, (250, 204, 21))
+        screen.blit(msg_surf, (510, 108))
 
-    def _draw_challenge_banner(self, screen):
-        banner_rect = pygame.Rect(400, 18, self.width - 445, 48)
-        pygame.draw.rect(screen, PANEL_COLOR, banner_rect, border_radius=8)
-        pygame.draw.rect(screen, BLUE, banner_rect, width=2, border_radius=8)
+        # --- PHẦN 2: DANH SÁCH NGƯỜI CHƠI ONLINE ---
+        list_title = self.font.render(f"Người chơi online ({len(self.players)}):", True, (255, 255, 255))
+        screen.blit(list_title, (50, 170))
 
-        msg = f"{self.incoming_challenger} mời bạn đấu!"
-        msg_surf = self.font_small.render(msg, True, WHITE)
-        screen.blit(msg_surf, (banner_rect.x + 12, banner_rect.y + 15))
+        self.challenge_buttons.clear()
+        y = 210
+        for p in self.players:
+            row_rect = pygame.Rect(50, y, 700, 45)
+            pygame.draw.rect(screen, (45, 52, 68), row_rect, border_radius=6)
 
-        # Nút Chấp nhận
-        pygame.draw.rect(screen, GREEN, self.accept_btn_rect, border_radius=6)
-        acc_txt = self.font_small.render("Chấp nhận", True, WHITE)
-        screen.blit(acc_txt, acc_txt.get_rect(center=self.accept_btn_rect.center))
+            status_text = "Sẵn sàng" if p["status"] == "idle" else "Đang đấu"
+            info = self.font.render(f"{p['name']}  -  [{status_text}]", True, (255, 255, 255))
+            screen.blit(info, (70, y + 10))
 
-        # Nút Từ chối
-        pygame.draw.rect(screen, RED, self.decline_btn_rect, border_radius=6)
-        dec_txt = self.font_small.render("Từ chối", True, WHITE)
-        screen.blit(dec_txt, dec_txt.get_rect(center=self.decline_btn_rect.center))
+            # Hiện nút Thách đấu nếu người đó đang rảnh và không phải chính mình
+            if p["status"] == "idle" and p["name"] != self.username:
+                btn = pygame.Rect(625, y + 7, 110, 31)
+                pygame.draw.rect(screen, (34, 197, 94), btn, border_radius=5)
+                b_txt = self.font.render("Thách đấu", True, (255, 255, 255))
+                screen.blit(b_txt, b_txt.get_rect(center=btn.center))
+                self.challenge_buttons.append((btn, p["name"]))
 
-    def _draw_username_box(self, screen):
-        panel_rect = pygame.Rect(45, 80, self.width - 90, 105)
-        pygame.draw.rect(screen, PANEL_COLOR, panel_rect, border_radius=10)
-
-        label = self.font_heading.render("Tên người chơi (Username):", True, WHITE)
-        screen.blit(label, (60, 92))
-
-        # Vẽ ô input
-        border_color = BLUE if self.input_active else GRAY
-        pygame.draw.rect(screen, INPUT_BG, self.input_rect, border_radius=6)
-        pygame.draw.rect(screen, border_color, self.input_rect, width=2, border_radius=6)
-
-        if self.username_input:
-            txt_surf = self.font_text.render(self.username_input, True, WHITE)
-        else:
-            txt_surf = self.font_text.render("Nhập tên hiển thị...", True, GRAY)
-        screen.blit(txt_surf, (self.input_rect.x + 12, self.input_rect.y + 10))
-
-        # Vẽ con trỏ nhấp nháy mỗi 0.5 giây
-        if self.input_active and self.my_username is None:
-            if (pygame.time.get_ticks() // 500) % 2 == 0:
-                cursor_x = self.input_rect.x + 14 + (txt_surf.get_width() if self.username_input else 0)
-                pygame.draw.line(
-                    screen,
-                    WHITE,
-                    (cursor_x, self.input_rect.y + 8),
-                    (cursor_x, self.input_rect.bottom - 8),
-                    2,
-                )
-
-        # Vẽ nút "Vào sảnh"
-        btn_color = GRAY if self.my_username else BLUE
-        btn_label = "Đã kết nối" if self.my_username else "Vào sảnh"
-        pygame.draw.rect(screen, btn_color, self.join_btn_rect, border_radius=6)
-        btn_txt = self.font_heading.render(btn_label, True, WHITE)
-        screen.blit(btn_txt, btn_txt.get_rect(center=self.join_btn_rect.center))
-
-        # Dòng thông báo trạng thái bên cạnh nút
-        status_surf = self.font_small.render(self.status_msg, True, self.status_color)
-        screen.blit(status_surf, (self.join_btn_rect.right + 18, self.join_btn_rect.y + 12))
-
-    def _draw_online_list(self, screen):
-        outer_rect = pygame.Rect(45, 198, self.width - 90, self.height - 218)
-        pygame.draw.rect(screen, PANEL_COLOR, outer_rect, border_radius=10)
-
-        header = f"Danh sách người chơi trực tuyến ({len(self.online_players)})"
-        header_surf = self.font_heading.render(header, True, WHITE)
-        screen.blit(header_surf, (60, 210))
-
-        self.action_buttons.clear()
-
-        if not self.online_players:
-            empty_surf = self.font_text.render("Chưa có ai online trong sảnh...", True, GRAY)
-            screen.blit(empty_surf, empty_surf.get_rect(center=self.list_area.center))
-            return
-
-        # Giới hạn vùng vẽ để danh sách cuộn không bị tràn ra ngoài khung
-        screen.set_clip(self.list_area)
-        mouse_pos = pygame.mouse.get_pos()
-
-        for i, player in enumerate(self.online_players):
-            row_y = self.list_area.y + 15 + i * 58 - self.scroll_y
-            row_rect = pygame.Rect(self.list_area.x, row_y, self.list_area.width, 50)
-
-            if not row_rect.colliderect(self.list_area):
-                continue
-
-            is_me = player["username"] == self.my_username
-            bg = ROW_HOVER_COLOR if row_rect.collidepoint(mouse_pos) else ROW_COLOR
-            pygame.draw.rect(screen, bg, row_rect, border_radius=8)
-
-            # Chấm tròn trạng thái (Xanh: rảnh, Cam: đang đấu)
-            status = player.get("status", "idle")
-            dot_color = GREEN if status == "idle" else ORANGE
-            pygame.draw.circle(screen, dot_color, (row_rect.x + 20, row_rect.centery), 6)
-
-            # Tên người chơi + trạng thái chữ
-            name_text = f"{player['username']} (Bạn)" if is_me else player["username"]
-            status_text = "Sẵn sàng" if status == "idle" else "Đang đấu"
-            info_surf = self.font_text.render(f"{name_text}  -  [{status_text}]", True, WHITE)
-            screen.blit(info_surf, (row_rect.x + 38, row_rect.y + 15))
-
-            # Vẽ nút tương tác bên phải (không vẽ cho chính mình)
-            if not is_me:
-                btn_rect = pygame.Rect(row_rect.right - 125, row_rect.y + 8, 110, 34)
-                if status == "idle":
-                    color = BLUE_HOVER if btn_rect.collidepoint(mouse_pos) else BLUE
-                    label = "Thách đấu"
-                    action = "challenge"
-                else:
-                    color = ORANGE
-                    label = "Xem trận"
-                    action = "spectate"
-
-                pygame.draw.rect(screen, color, btn_rect, border_radius=6)
-                lbl_surf = self.font_small.render(label, True, WHITE)
-                screen.blit(lbl_surf, lbl_surf.get_rect(center=btn_rect.center))
-
-                # Lưu lại nút để bắt sự kiện click
-                if btn_rect.colliderect(self.list_area):
-                    self.action_buttons.append((btn_rect, player["username"], action))
-
-        screen.set_clip(None)
+            y += 55
 
 
-# ==========================================================
-# CHẠY THỬ GIAO DIỆN VỚI DỮ LIỆU GIẢ (MOCK DATA)
-# ==========================================================
-if __name__ == "__main__":
-    pygame.init()
-    screen = pygame.display.set_mode((900, 600))
-    pygame.display.set_caption("Test Lobby Scene - Caro Online")
-    clock = pygame.time.Clock()
-
-    lobby = LobbyScene(900, 600)
-
-    # Giả lập danh sách người chơi từ server gửi về
-    sample_players = [
-        {"username": "MinhKhoa", "status": "idle"},
-        {"username": "ThanhTam", "status": "playing"},
-        {"username": "HoangNam", "status": "idle"},
-        {"username": "LinhNhi", "status": "playing"},
-        {"username": "TuanAnh", "status": "idle"},
-        {"username": "QuocBao", "status": "idle"},
-    ]
-    lobby.update_online_players(sample_players)
-    lobby.set_incoming_challenge("MinhKhoa")
-
-    # In ra console để kiểm tra các sự kiện gọi mạng
-    lobby.on_challenge_player = lambda target: print("Gửi Packet thách đấu tới:", target)
-    lobby.on_spectate_player = lambda target: print("Gửi Packet vào xem trận của:", target)
-    lobby.on_reply_challenge = lambda user, ok: print(f"Trả lời {user}: {ok}")
-
-    running = True
-    while running:
-        dt = clock.tick(60) / 1000.0
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            lobby.handle_event(event)
-
-        lobby.update(dt)
-        lobby.draw(screen)
-        pygame.display.flip()
-
-    pygame.quit()
