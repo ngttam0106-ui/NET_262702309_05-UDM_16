@@ -108,3 +108,24 @@ class LobbyScene:
                 self.challenge_buttons.append((btn, p["name"]))
 
             y += 55
+            if self.inviter:
+            overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 160))
+            screen.blit(overlay, (0, 0))
+
+            pygame.draw.rect(screen, (42, 48, 62), self.popup_box, border_radius=10)
+            pygame.draw.rect(screen, (59, 130, 246), self.popup_box, width=2, border_radius=10)
+
+            p_title = self.title_font.render("LỜI MỜI THÁCH ĐẤU", True, (255, 255, 255))
+            screen.blit(p_title, p_title.get_rect(center=(self.popup_box.centerx, 235)))
+
+            p_msg = self.font.render(f"{self.inviter} muốn đấu Caro với bạn!", True, (220, 225, 235))
+            screen.blit(p_msg, p_msg.get_rect(center=(self.popup_box.centerx, 275)))
+
+            pygame.draw.rect(screen, (34, 197, 94), self.accept_btn, border_radius=6)
+            acc_txt = self.font.render("Chấp nhận", True, (255, 255, 255))
+            screen.blit(acc_txt, acc_txt.get_rect(center=self.accept_btn.center))
+
+            pygame.draw.rect(screen, (239, 68, 68), self.decline_btn, border_radius=6)
+            dec_txt = self.font.render("Từ chối", True, (255, 255, 255))
+            screen.blit(dec_txt, dec_txt.get_rect(center=self.decline_btn.center))
