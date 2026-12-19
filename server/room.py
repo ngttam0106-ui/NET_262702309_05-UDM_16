@@ -1,5 +1,5 @@
 import threading
-from common.constants import PlayerRole, TURN_TIME_LIMIT, RECONNECT_TIMEOUT
+from common.constants import MsgType, PlayerRole, TURN_TIME_LIMIT, RECONNECT_TIMEOUT
 from common.packet import Packet
 from server.board import CaroBoard
 from server.player import Player
@@ -24,10 +24,42 @@ class GameRoom:
             spec.send(packet)
 
     def handle_move(self, player: Player, row: int, col: int) -> None:
+        winner = None
+        reason = None
         with self.lock:
-           
-            pass
-
+            if not self.is_active: return
+            if player is self.player_x:
+                symbol = "X"
+            elif player is self.player_o:
+                symbol = "O"
+            else:
+                player.send(Packet(MsgType.ERROR, {"msg": "Khán giả không được đánh cờ"}))
+                return
+            if symbol != self.current_turn.value:
+                player.send(Packet(MsgType.ERROR, {"msg": "Chưa tới lượt của bạn"}))
+                return
+            if not self.board.place_stone(row, col, symbol):
+                player.send(Packet(MsgType.ERROR, {"msg": "Nước đi không hợp lệ"}))
+                return
+            next_turn = "O" if symbol == "X" else "X"
+            self.broadcast(Packet(MsgType.BOARD_UPDATE, {
+                "row" : row, "col" : col, "symbol" : symbol, "next_turn" : next_turn,
+            }))
+            if self.board.check_win(row, col, symbol):
+                winner = player.username
+                reason = "WIN"
+            elif self.board.is_full():
+                reason = "DRAW"
+            else:
+                self.current_turn = PlayerRole(next_turn)
+                self.remaining_time = TURN_TIME_LIMIT
+            if reason is not None:
+                self.is_active = False
+        if reason is not None:
+            self.broadcast(Packet(MsgType.GAME_OVER, {
+                "winner" : winner, "reason" : reason
+            }))
+            self.on_finish_callback(self, winner, reason)
     def add_spectator(self, spectator: Player) -> None:
         with self.lock:
         
