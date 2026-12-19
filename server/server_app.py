@@ -18,6 +18,7 @@ class CaroServer:
 
         self.players: dict[str, Player] = {}       # username -> Player
         self.rooms: dict[str, GameRoom] = {}       # room_id -> GameRoom
+        self.pending_challenges: set[tuple[str, str]] = set()  # (challenger, target)
         self.repo = MatchRepository(DB_PATH)
         self.lock = threading.Lock()
         self.running = False
@@ -157,40 +158,123 @@ class CaroServer:
 
     def _handle_challenge_req(self, sender: Player, data: dict) -> None:
         target_name = str(data.get("to_user", "")).strip()
-        if target_name == sender.username:
+        if not target_name:
+            sender.send(Packet(MsgType.ERROR, {"msg": "Thiếu tên người chơi cần thách đấu."}))
             return
+        if target_name == sender.username:
+            sender.send(Packet(MsgType.ERROR, {"msg": "Không thể tự thách đấu chính mình."}))
+            return
+
+        err_msg: str | None = None
+        target: Player | None = None
+
         with self.lock:
             target = self.players.get(target_name)
-        if not target or not target.is_connected or target.room_id is not None or sender.room_id is not None:
-            sender.send(Packet(MsgType.ERROR, {"msg": "Người chơi không khả dụng hoặc đang bận."}))
+            if not sender.is_connected or sender.room_id is not None:
+                err_msg = "Bạn đang ở trong phòng khác, không thể thách đấu."
+            elif not target or not target.is_connected or target.room_id is not None:
+                err_msg = "Người chơi không khả dụng hoặc đang bận."
+            elif (sender.username, target_name) in self.pending_challenges:
+                err_msg = f"Bạn đã gửi lời mời tới '{target_name}' rồi, vui lòng chờ phản hồi."
+            else:
+                self.pending_challenges.add((sender.username, target_name))
+
+        if err_msg or target is None:
+            sender.send(Packet(MsgType.ERROR, {"msg": err_msg or "Người chơi không khả dụng."}))
             return
-        target.send(Packet(MsgType.CHALLENGE_REQ, {"from_user": sender.username, "to_user": target_name}))
+
+        sent = target.send(
+            Packet(MsgType.CHALLENGE_REQ, {"from_user": sender.username, "to_user": target_name})
+        )
+        if not sent:
+            with self.lock:
+                self.pending_challenges.discard((sender.username, target_name))
+            sender.send(Packet(MsgType.ERROR, {"msg": f"'{target_name}' vừa mất kết nối."}))
+            return
+
+        print(f"[CHALLENGE] '{sender.username}' -> '{target_name}'")
 
     def _handle_challenge_res(self, receiver: Player, data: dict) -> None:
         challenger_name = str(data.get("from_user", "")).strip()
         accepted = bool(data.get("accepted", False))
+        if not challenger_name or challenger_name == receiver.username:
+            receiver.send(Packet(MsgType.ERROR, {"msg": "Phản hồi thách đấu không hợp lệ."}))
+            return
+
+        err_msg: str | None = None
+        rejected_target: Player | None = None
+        room: GameRoom | None = None
+
         with self.lock:
-            challenger = self.players.get(challenger_name)
-            if not challenger or not challenger.is_connected:
-                return
-            if not accepted:
-                challenger.send(
-                    Packet(MsgType.CHALLENGE_RES, {"from_user": receiver.username, "accepted": False})
-                )
-                return
-            if challenger.room_id is not None or receiver.room_id is not None:
-                receiver.send(Packet(MsgType.ERROR, {"msg": "Một trong hai người chơi đã vào phòng khác."}))
-                return
+            pair = (challenger_name, receiver.username)
+            if pair not in self.pending_challenges:
+                err_msg = "Lời mời thách đấu không tồn tại hoặc đã hết hạn."
+            else:
+                self.pending_challenges.discard(pair)
+                challenger = self.players.get(challenger_name)
+                if not challenger or not challenger.is_connected:
+                    err_msg = f"'{challenger_name}' đã rời khỏi sảnh chờ."
+                elif not accepted:
+                    rejected_target = challenger
+                elif challenger.room_id is not None or receiver.room_id is not None:
+                    err_msg = "Một trong hai người chơi đã vào phòng khác."
+                else:
+                    room_id = f"ROOM_{uuid.uuid4().hex[:6].upper()}"
+                    while room_id in self.rooms:
+                        room_id = f"ROOM_{uuid.uuid4().hex[:6].upper()}"
 
-            room_id = f"ROOM_{uuid.uuid4().hex[:6].upper()}"
-            room = GameRoom(room_id, challenger, receiver)
-            room.on_finish_callback = self._on_room_finished
-            self.rooms[room_id] = room
+                    # Người mời cầm X (đi trước), người nhận cầm O (BR-01)
+                    challenger.room_id = room_id
+                    challenger.role = PlayerRole.PLAYER_X
+                    receiver.room_id = room_id
+                    receiver.role = PlayerRole.PLAYER_O
 
-        if hasattr(room, "start"):
-            room.start()
-        self.broadcast_online_list()
-        self.broadcast_room_list()
+                    busy = {challenger.username, receiver.username}
+                    self.pending_challenges = {
+                        p for p in self.pending_challenges
+                        if p[0] not in busy and p[1] not in busy
+                    }
+
+                    room = GameRoom(room_id, challenger, receiver)
+                    room.on_finish_callback = self._on_room_finished
+                    self.rooms[room_id] = room
+
+        if err_msg:
+            receiver.send(Packet(MsgType.ERROR, {"msg": err_msg}))
+            return
+
+        if rejected_target is not None:
+            rejected_target.send(
+                Packet(MsgType.CHALLENGE_RES, {"from_user": receiver.username, "accepted": False})
+            )
+            print(f"[CHALLENGE] '{receiver.username}' đã từ chối '{challenger_name}'.")
+            return
+
+        if room is not None:
+            print(f"[ROOM] Tạo phòng {room.room_id}: {room.player_x.username} (X) vs {room.player_o.username} (O)")
+            if hasattr(room, "start"):
+                room.start()
+            else:
+                self._send_game_start(room)
+            self.broadcast_online_list()
+            self.broadcast_room_list()
+
+    def _send_game_start(self, room: GameRoom) -> None:
+        base = {
+            "room_id": room.room_id,
+            "player_x": room.player_x.username,
+            "player_o": room.player_o.username,
+            "current_turn": room.current_turn.value,
+            "turn_time_limit": room.remaining_time,
+            "board_size": room.board.size,
+            "is_spectator": False,
+        }
+        room.player_x.send(
+            Packet(MsgType.GAME_START, {**base, "your_role": PlayerRole.PLAYER_X.value})
+        )
+        room.player_o.send(
+            Packet(MsgType.GAME_START, {**base, "your_role": PlayerRole.PLAYER_O.value})
+        )
 
     def _on_room_finished(self, room: GameRoom, winner: str | None, reason: str) -> None:
         """Callback được GameRoom gọi khi ván đấu kết thúc để lưu DB và giải phóng người chơi."""
@@ -219,6 +303,10 @@ class CaroServer:
         with self.lock:
             player.is_connected = False
             room = self.rooms.get(player.room_id or "")
+            self.pending_challenges = {
+                pair for pair in self.pending_challenges
+                if player.username not in pair
+            }
 
             if room is None or not room.is_active:
                 if self.players.get(player.username) is player:
