@@ -1,256 +1,232 @@
+import unicodedata
 import pygame
+from client.scene_base import BaseScene
+from common.constants import MsgType
+from common.packet import Packet
 
 
-class LobbyScene:
-    def __init__(self, width=800, height=600, on_start_game=None):
-        self.width = width
-        self.height = height
-        self.on_start_game = on_start_game
+def strip_vn(text: str) -> str:
+    """Chuyen chuoi tieng Viet co dau sang khong dau de tranh loi font."""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    normalized = unicodedata.normalize("NFD", text)
+    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
 
-        self.state = "LOGIN"
+
+class LobbyScene(BaseScene):
+    def __init__(self, app):
+        super().__init__(app)
+        self.width, self.height = app.screen.get_size()
+        self.font = pygame.font.SysFont("arial", 20)
+        self.title_font = pygame.font.SysFont("arial", 28, bold=True)
+
         self.username = ""
-        self.input_text = ""
-        self.status_msg = "Nhập tên để vào sảnh chờ"
+        self.is_logged_in = False
+        self.message = "Nhap ten cua ban roi bam Vao sanh"
 
-        self.online_users = []
-        self.incoming_invite = None
-        self.invite_btns = []
+        self.players: list[dict] = []
+        self.challenge_buttons: list[tuple[pygame.Rect, str]] = []
 
-        self.input_rect = pygame.Rect(width // 2 - 150, 240, 300, 42)
-        self.login_btn = pygame.Rect(width // 2 - 80, 300, 160, 42)
-        self.popup_box = pygame.Rect(width // 2 - 180, height // 2 - 90, 360, 180)
-        self.accept_btn = pygame.Rect(width // 2 - 125, height // 2 + 20, 110, 38)
-        self.decline_btn = pygame.Rect(width // 2 + 15, height // 2 + 20, 110, 38)
+        self.input_box = pygame.Rect(50, 95, 300, 40)
+        self.join_btn = pygame.Rect(370, 95, 130, 40)
 
-        if not pygame.font.get_init():
-            pygame.font.init()
-        self.font_title = pygame.font.SysFont("arial,dejavusans", 24, bold=True)
-        self.font_text = pygame.font.SysFont("arial,dejavusans", 16)
-        self.font_small = pygame.font.SysFont("arial,dejavusans", 14)
+        # Trang thai popup loi moi thach dau
+        self.inviter: str | None = None
+        self.popup_box = pygame.Rect(
+            (self.width - 420) // 2, (self.height - 220) // 2, 420, 220
+        )
+        self.accept_btn = pygame.Rect(
+            self.popup_box.x + 55, self.popup_box.y + 145, 140, 44
+        )
+        self.decline_btn = pygame.Rect(
+            self.popup_box.x + 225, self.popup_box.y + 145, 140, 44
+        )
 
-    def handle_server_message(self, msg, network=None):
-        msg_type = msg.get("type")
+        pygame.key.start_text_input()
 
-        if msg_type == "LOGIN_OK":
-            self.username = msg.get("username", self.input_text.strip())
-            self.state = "LOBBY"
-            self.status_msg = "Vào sảnh thành công!"
-
-        elif msg_type == "LOGIN_FAIL":
-            self.status_msg = msg.get("reason", "Tên đã tồn tại, chọn tên khác!")
-
-        elif msg_type == "ONLINE_LIST":
-            self.online_users = msg.get("users", [])
-
-        elif msg_type == "INVITE_RECEIVED":
-            self.incoming_invite = msg.get("from")
-
-        elif msg_type == "INVITE_DECLINED":
-            self.status_msg = f"{msg.get('from', 'Đối thủ')} đã từ chối."
-
-        elif msg_type == "START_GAME":
-            self.incoming_invite = None
-            if self.on_start_game:
-                self.on_start_game(msg)
-            return {"action": "START_GAME", "data": msg}
-
-        return None
-
-    def handle_event(self, event, network):
-        if self.state == "LOGIN":
+    def handle_event(self, event: pygame.event.Event) -> None:
+        # Dang hien popup thach dau thi chi nhan click Chap nhan / Tu choi
+        if self.inviter:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if self.login_btn.collidepoint(event.pos):
-                    self._send_login(network)
+                if self.accept_btn.collidepoint(event.pos):
+                    self.app.network.send(
+                        Packet(
+                            MsgType.CHALLENGE_RES,
+                            {"from_user": self.inviter, "accepted": True},
+                        )
+                    )
+                    self.message = f"Da chap nhan dau voi {strip_vn(self.inviter)}..."
+                    self.inviter = None
+                elif self.decline_btn.collidepoint(event.pos):
+                    self.app.network.send(
+                        Packet(
+                            MsgType.CHALLENGE_RES,
+                            {"from_user": self.inviter, "accepted": False},
+                        )
+                    )
+                    self.message = f"Da tu choi loi moi cua {strip_vn(self.inviter)}."
+                    self.inviter = None
+            return
 
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_RETURN:
-                    self._send_login(network)
-                elif event.key == pygame.K_BACKSPACE:
-                    self.input_text = self.input_text[:-1]
-                elif len(self.input_text) < 18 and event.unicode.isprintable():
-                    self.input_text += event.unicode
+        if event.type == pygame.TEXTINPUT and not self.is_logged_in:
+            clean_text = strip_vn(event.text)
+            if len(self.username) < 20:
+                self.username = (self.username + clean_text)[:20]
 
-        elif self.state == "LOBBY":
-            if self.incoming_invite:
-                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    if self.accept_btn.collidepoint(event.pos):
-                        network.send_invite_response(self.incoming_invite, True)
-                        self.incoming_invite = None
-                        self.status_msg = "Đang vào bàn cờ..."
-                    elif self.decline_btn.collidepoint(event.pos):
-                        network.send_invite_response(self.incoming_invite, False)
-                        self.incoming_invite = None
-                        self.status_msg = "Đã từ chối lời mời."
+        elif event.type == pygame.KEYDOWN and not self.is_logged_in:
+            if event.key == pygame.K_BACKSPACE:
+                self.username = self.username[:-1]
+            elif event.key == pygame.K_RETURN:
+                self._submit_login()
+
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.join_btn.collidepoint(event.pos) and not self.is_logged_in:
+                self._submit_login()
                 return
 
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                for rect, target in self.invite_btns:
-                    if rect.collidepoint(event.pos):
-                        network.send_invite(target)
-                        self.status_msg = f"Đã gửi lời mời tới {target}"
-                        break
+            for btn_rect, target_name in self.challenge_buttons:
+                if btn_rect.collidepoint(event.pos):
+                    if not self.is_logged_in:
+                        self.message = "Ban can dang nhap truoc!"
+                    else:
+                        self.app.network.send(
+                            Packet(MsgType.CHALLENGE_REQ, {"to_user": target_name})
+                        )
+                        self.message = f"Da gui loi moi toi {strip_vn(target_name)}!"
+                    return
 
-    def _send_login(self, network):
-        name = self.input_text.strip()
-        if not name:
-            self.status_msg = "Không được để trống username!"
+    def _submit_login(self) -> None:
+        name = self.username.strip()
+        if len(name) < 2:
+            self.message = "Ten phai co it nhat 2 ky tu!"
             return
-        network.send_login(name)
-        self.status_msg = "Đang đăng nhập..."
+        if not self.app.network.connected and not self.app.network.connect():
+            self.message = "Khong ket noi duoc toi Server!"
+            return
+        self.app.network.send(Packet(MsgType.LOGIN, {"username": name}))
+        self.message = "Dang dang nhap..."
 
-    def draw(self, screen):
-        screen.fill((30, 35, 48))
-        if self.state == "LOGIN":
-            self._draw_login(screen)
-        else:
-            self._draw_lobby(screen)
-            if self.incoming_invite:
-                self._draw_popup(screen)
+    def handle_packet(self, packet: Packet) -> None:
+        t = packet.type
+        data = packet.data
 
-    def _draw_login(self, screen):
-        title = self.font_title.render("GAME CARO ONLINE", True, (255, 255, 255))
-        screen.blit(title, (self.width // 2 - title.get_width() // 2, 160))
+        if t == MsgType.LOGIN_OK:
+            self.username = data.get("username", self.username.strip())
+            self.is_logged_in = True
+            self.message = f"Xin chao, {strip_vn(self.username)}!"
+            pygame.key.stop_text_input()
+        elif t == MsgType.ERROR:
+            self.message = strip_vn(data.get("msg", "Co loi xay ra tu Server."))
+        elif t == MsgType.ONLINE_LIST:
+            raw_users = data.get("users", [])
+            self.players = [
+                u if isinstance(u, dict) else {"username": str(u), "status": "Ranh"}
+                for u in raw_users
+            ]
+        elif t == MsgType.CHALLENGE_REQ:
+            self.inviter = data.get("from_user")
+            if self.inviter:
+                self.message = f"{strip_vn(self.inviter)} dang moi ban thach dau!"
+        elif t == MsgType.CHALLENGE_RES:
+            if not data.get("accepted", False):
+                other = strip_vn(data.get("from_user", "Doi thu"))
+                self.message = f"{other} da tu choi loi moi thach dau."
+        elif t == MsgType.GAME_START:
+            from client.game_scene import GameScene
 
-        pygame.draw.rect(screen, (20, 24, 34), self.input_rect, border_radius=6)
-        pygame.draw.rect(screen, (70, 130, 240), self.input_rect, 2, border_radius=6)
-        txt = self.input_text if self.input_text else "Nhập username..."
-        color = (255, 255, 255) if self.input_text else (130, 140, 155)
-        surf = self.font_text.render(txt, True, color)
-        screen.blit(surf, (self.input_rect.x + 12, self.input_rect.y + 10))
+            pygame.key.stop_text_input()
+            self.app.change_scene(GameScene(self.app, data))
 
-        pygame.draw.rect(screen, (59, 130, 246), self.login_btn, border_radius=6)
-        btn_txt = self.font_text.render("Vào sảnh", True, (255, 255, 255))
-        screen.blit(btn_txt, (self.login_btn.centerx - btn_txt.get_width() // 2,
-                              self.login_btn.centery - btn_txt.get_height() // 2))
+    def update(self, dt: float) -> None:
+        pass
 
-        st_surf = self.font_small.render(self.status_msg, True, (200, 210, 225))
-        screen.blit(st_surf, (self.width // 2 - st_surf.get_width() // 2, 365))
+    def draw(self, screen: pygame.Surface) -> None:
+        self.width, self.height = screen.get_size()
+        screen.fill((30, 34, 45))
 
-    def _draw_lobby(self, screen):
-        self.invite_btns = []
+        title = self.title_font.render("SANH CHO CARO ONLINE", True, (255, 255, 255))
+        screen.blit(title, (50, 30))
 
-        header = self.font_title.render(f"Sảnh chờ - {self.username}", True, (255, 255, 255))
-        screen.blit(header, (40, 30))
+        pygame.draw.rect(screen, (255, 255, 255), self.input_box, border_radius=5)
+        display_text = strip_vn(self.username) if self.username else "Nhap username..."
+        text_color = (0, 0, 0) if self.username else (150, 150, 150)
+        txt_surf = self.font.render(display_text, True, text_color)
+        screen.blit(txt_surf, (self.input_box.x + 10, self.input_box.y + 9))
 
-        st_surf = self.font_small.render(self.status_msg, True, (120, 220, 150))
-        screen.blit(st_surf, (40, 68))
+        btn_color = (100, 100, 100) if self.is_logged_in else (59, 130, 246)
+        pygame.draw.rect(screen, btn_color, self.join_btn, border_radius=5)
+        btn_label = "Da vao" if self.is_logged_in else "Vao sanh"
+        btn_surf = self.font.render(btn_label, True, (255, 255, 255))
+        screen.blit(btn_surf, btn_surf.get_rect(center=self.join_btn.center))
 
-        y = 120
-        for user in self.online_users:
-            if isinstance(user, dict):
-                name = user.get("username", "")
-                status = user.get("status", "IDLE")
-            else:
-                name = str(user)
-                status = "IDLE"
+        msg_surf = self.font.render(strip_vn(self.message), True, (250, 204, 21))
+        screen.blit(msg_surf, (50, 148))
 
-            row = pygame.Rect(40, y, self.width - 80, 44)
-            pygame.draw.rect(screen, (45, 52, 70), row, border_radius=6)
+        list_title = self.font.render(
+            f"Nguoi choi online ({len(self.players)}):", True, (255, 255, 255)
+        )
+        screen.blit(list_title, (50, 190))
 
-            label = f"{name} (Bạn)" if name == self.username else name
-            txt = self.font_text.render(label, True, (255, 255, 255))
-            screen.blit(txt, (row.x + 15, row.y + 11))
+        self.challenge_buttons.clear()
+        y = 228
+        for p in self.players:
+            uname = p.get("username", "")
+            status_raw = p.get("status", "Ranh")
+            status_display = strip_vn(status_raw)
 
-            if name != self.username and status == "IDLE":
-                btn = pygame.Rect(row.right - 115, row.y + 7, 100, 30)
-                pygame.draw.rect(screen, (34, 197, 94), btn, border_radius=5)
-                b_txt = self.font_small.render("Mời đấu", True, (255, 255, 255))
-                screen.blit(b_txt, (btn.centerx - b_txt.get_width() // 2,
-                                    btn.centery - b_txt.get_height() // 2))
-                self.invite_btns.append((btn, name))
+            row_rect = pygame.Rect(50, y, self.width - 100, 45)
+            pygame.draw.rect(screen, (45, 52, 68), row_rect, border_radius=6)
 
-            y += 54
-
-    def _draw_popup(self, screen):
-        overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 160))
-        screen.blit(overlay, (0, 0))
-
-        pygame.draw.rect(screen, (40, 46, 64), self.popup_box, border_radius=10)
-        pygame.draw.rect(screen, (245, 158, 11), self.popup_box, 2, border_radius=10)
-
-        title = self.font_text.render("LỜI MỜI THÁCH ĐẤU", True, (245, 158, 11))
-        screen.blit(title, (self.popup_box.centerx - title.get_width() // 2, self.popup_box.y + 25))
-
-        msg = self.font_text.render(f"{self.incoming_invite} mời bạn chơi Caro!", True, (255, 255, 255))
-        screen.blit(msg, (self.popup_box.centerx - msg.get_width() // 2, self.popup_box.y + 65))
-
-        pygame.draw.rect(screen, (34, 197, 94), self.accept_btn, border_radius=6)
-        acc = self.font_small.render("Chấp nhận", True, (255, 255, 255))
-        screen.blit(acc, (self.accept_btn.centerx - acc.get_width() // 2,
-                          self.accept_btn.centery - acc.get_height() // 2))
-
-        pygame.draw.rect(screen, (239, 68, 68), self.decline_btn, border_radius=6)
-        dec = self.font_small.render("Từ chối", True, (255, 255, 255))
-        screen.blit(dec, (self.decline_btn.centerx - dec.get_width() // 2,
-                          self.decline_btn.centery - dec.get_height() // 2))
-
-
-if __name__ == "__main__":
-    class FakeNetwork:
-        def __init__(self, scene):
-            self.scene = scene
-
-        def send_login(self, name):
-            if name.lower() == "tam":
-                self.scene.handle_server_message({"type": "LOGIN_FAIL"})
-            else:
-                self.scene.handle_server_message({"type": "LOGIN_OK", "username": name})
-                self.scene.handle_server_message({
-                    "type": "ONLINE_LIST",
-                    "users": [name, "Tam", "Nhi"],
-                })
-
-        def send_invite(self, target):
-            print("Gửi lời mời tới:", target)
-
-        def send_invite_response(self, from_user, accepted):
-            if accepted:
-                self.scene.handle_server_message({
-                    "type": "START_GAME",
-                    "room_id": "R1",
-                    "p1": from_user,
-                    "p2": self.scene.username,
-                })
-
-    pygame.init()
-    screen = pygame.display.set_mode((800, 600))
-    pygame.display.set_caption("Test LobbyScene (Bấm F2 để giả lập lời mời)")
-    clock = pygame.time.Clock()
-
-    game_data = None
-
-    def chuyen_sang_game(data):
-        global game_data
-        game_data = data
-
-    lobby = LobbyScene(800, 600, on_start_game=chuyen_sang_game)
-    net = FakeNetwork(lobby)
-    font_game = pygame.font.SysFont("arial,dejavusans", 22, bold=True)
-
-    running = True
-    while running:
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            elif game_data is None:
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_F2 and lobby.state == "LOBBY":
-                    lobby.handle_server_message({"type": "INVITE_RECEIVED", "from": "Nhi"})
-                else:
-                    lobby.handle_event(event, net)
-
-        if game_data is not None:
-            screen.fill((25, 30, 42))
-            info = font_game.render(
-                f"Đã vào GameScene: {game_data['p1']} vs {game_data['p2']}",
-                True,
-                (120, 220, 150),
+            info = self.font.render(
+                f"{strip_vn(uname)}  -  [{status_display}]", True, (255, 255, 255)
             )
-            screen.blit(info, (200, 280))
-        else:
-            lobby.draw(screen)
+            screen.blit(info, (70, y + 11))
 
-        pygame.display.flip()
-        clock.tick(60)
+            if (
+                self.is_logged_in
+                and status_display.lower() == "ranh"
+                and uname != self.username
+            ):
+                btn = pygame.Rect(row_rect.right - 125, y + 7, 110, 31)
+                pygame.draw.rect(screen, (34, 197, 94), btn, border_radius=5)
+                b_txt = self.font.render("Thach dau", True, (255, 255, 255))
+                screen.blit(b_txt, b_txt.get_rect(center=btn.center))
+                self.challenge_buttons.append((btn, uname))
 
-    pygame.quit()
+            y += 55
+            if y > self.height - 50:
+                break
+
+        # Ve popup BEN NGOAI vong lap for
+        if self.inviter:
+            overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 160))
+            screen.blit(overlay, (0, 0))
+
+            pygame.draw.rect(screen, (42, 48, 62), self.popup_box, border_radius=10)
+            pygame.draw.rect(
+                screen, (59, 130, 246), self.popup_box, width=2, border_radius=10
+            )
+
+            p_title = self.title_font.render(
+                "LOI MOI THACH DAU", True, (255, 255, 255)
+            )
+            screen.blit(
+                p_title,
+                p_title.get_rect(center=(self.popup_box.centerx, self.popup_box.y + 50)),
+            )
+
+            p_msg = self.font.render(
+                f"{strip_vn(self.inviter)} muon dau Caro voi ban!", True, (220, 225, 235)
+            )
+            screen.blit(
+                p_msg,
+                p_msg.get_rect(center=(self.popup_box.centerx, self.popup_box.y + 98)),
+            )
+
+            pygame.draw.rect(screen, (34, 197, 94), self.accept_btn, border_radius=6)
+            acc_txt = self.font.render("Chap nhan", True, (255, 255, 255))
+            screen.blit(acc_txt, acc_txt.get_rect(center=self.accept_btn.center))
+
+            pygame.draw.rect(screen, (239, 68, 68), self.decline_btn, border_radius=6)
+            dec_txt = self.font.render("Tu choi", True, (255, 255, 255))
+            screen.blit(dec_txt, dec_txt.get_rect(center=self.decline_btn.center))
