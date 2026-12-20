@@ -1,5 +1,5 @@
 import threading
-from common.constants import PlayerRole, TURN_TIME_LIMIT, RECONNECT_TIMEOUT
+from common.constants import MsgType PlayerRole, TURN_TIME_LIMIT, RECONNECT_TIMEOUT
 from common.packet import Packet
 from server.board import CaroBoard
 from server.player import Player
