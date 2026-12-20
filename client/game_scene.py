@@ -27,7 +27,7 @@ class GameScene(BaseScene):
         # ô đang được trỏ chuột, dạng (row, col) hoặc None
         self.hover = None
 
-        # trạng thái ván đấu (tuần 2) 
+        # trạng thái ván đấu (tuần 2)
         # LobbyScene vẫn đang là scene hiện tại lúc GameScene được tạo, đọc tên từ đó
         lobby = getattr(app, "current_scene", None)
         self.my_name: str = getattr(lobby, "username", "")
@@ -80,6 +80,25 @@ class GameScene(BaseScene):
             return row, col
         return None
 
+    # Có nên gửi nước đi này không? Server vẫn là bên kiểm tra cuối cùng
+    def _can_move(self, row: int, col: int) -> bool:
+        if self.is_spectator or self.game_over or self.waiting:
+            return False
+        if self.grid[row][col] != "":
+            return False
+        # đã biết quân của mình thì chỉ đánh khi tới lượt; chưa biết thì để server quyết định
+        if self.my_mark in ("X", "O") and self.turn != self.my_mark:
+            return False
+        return True
+
+    # Gửi nước đi MOVE(row, col) lên server
+    def _send_move(self, row: int, col: int) -> None:
+        self.app.network.send(
+            Packet(MsgType.MOVE, {"room_id": self.room_id, "row": row, "col": col})
+        )
+        self.waiting = True          # khóa click cho tới khi server trả lời
+        self.pending = (row, col)
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if self.is_spectator:
             return
@@ -87,11 +106,11 @@ class GameScene(BaseScene):
         # bắt chuột di chuyển để tô ô đang trỏ
         if event.type == pygame.MOUSEMOTION:
             self.hover = self.pixel_to_cell(event.pos)
-        # bắt click chuột trái, hiện tại chỉ in toạ độ
+        # click chuột trái: nếu hợp lệ thì gửi nước đi
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             cell = self.pixel_to_cell(event.pos)
-            if cell:
-                print(f"Click ô (row={cell[0]}, col={cell[1]})")
+            if cell and self._can_move(cell[0], cell[1]):
+                self._send_move(cell[0], cell[1])
 
     def handle_packet(self, packet: Packet) -> None:
         pass
