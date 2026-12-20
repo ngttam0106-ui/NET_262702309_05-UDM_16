@@ -17,6 +17,31 @@ class GameRoom:
         self.lock = threading.Lock()
         self.is_active: bool = True
 
+    def start(self) -> None:
+        """Gan vai tro X/O cho 2 nguoi choi va gui GAME_START de chuyen sang GameScene."""
+        with self.lock:
+            self.player_x.room_id = self.room_id
+            self.player_x.role = PlayerRole.PLAYER_X
+            self.player_o.room_id = self.room_id
+            self.player_o.role = PlayerRole.PLAYER_O
+
+            base = {
+                "room_id": self.room_id,
+                "player_x": self.player_x.username,
+                "player_o": self.player_o.username,
+                "turn": self.current_turn.value,
+                "is_spectator": False,
+            }
+            pkt_x = Packet(
+                MsgType.GAME_START, {**base, "symbol": PlayerRole.PLAYER_X.value}
+            )
+            pkt_o = Packet(
+                MsgType.GAME_START, {**base, "symbol": PlayerRole.PLAYER_O.value}
+            )
+
+        self.player_x.send(pkt_x)
+        self.player_o.send(pkt_o)
+
     def broadcast(self, packet: Packet) -> None:
         self.player_x.send(packet)
         self.player_o.send(packet)
