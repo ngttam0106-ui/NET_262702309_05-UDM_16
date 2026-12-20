@@ -13,6 +13,14 @@ HOVER = (255, 230, 150)    # màu ô đang trỏ chuột
 X_COLOR = (200, 40, 40)    # màu quân X
 O_COLOR = (40, 80, 200)    # màu quân O
 TEXT = (20, 20, 20)        # màu chữ
+GREEN = (22, 140, 70)      # màu "den luot ban"
+
+# nhãn hiển thị cho các lý do kết thúc (không dấu để tránh lỗi font)
+REASON_LABEL = {
+    "TIMEOUT": "het gio",
+    "SURRENDER": "doi thu dau hang",
+    "DISCONNECT_TIMEOUT": "doi thu mat ket noi",
+}
 
 
 class GameScene(BaseScene):
@@ -142,6 +150,29 @@ class GameScene(BaseScene):
             self.waiting = False
             self.pending = None
 
+        # server báo trận kết thúc: lưu kết quả, khóa bàn cờ
+        elif t == MsgType.GAME_OVER:
+            self.game_over = True
+            self.waiting = False
+            winner_raw = str(d.get("winner") or "")
+            winner = strip_vn(winner_raw)
+            reason = d.get("reason", "")
+            if reason == "DRAW":
+                self.result_text = "HOA! Ban co da day"
+            elif self.is_spectator:
+                self.result_text = f"{winner} THANG!"
+            else:
+                if self.my_name and winner_raw:
+                    i_won = winner_raw == self.my_name
+                else:
+                    i_won = self.last_symbol == self.my_mark
+                if reason == "WIN":
+                    self.result_text = "BAN THANG!" if i_won else "BAN THUA!"
+                else:
+                    label = REASON_LABEL.get(reason, reason)
+                    who = "BAN THANG" if i_won else "BAN THUA"
+                    self.result_text = f"{who} ({label})"
+
         # server từ chối nước đi (sai lượt, ô đã đánh...): hiện lỗi, mở khóa click
         elif t == MsgType.ERROR:
             self.waiting = False
@@ -155,6 +186,18 @@ class GameScene(BaseScene):
             if self.notice_time <= 0:
                 self.notice = ""
 
+    def _status(self):
+        """Trả về (chữ, màu) cho dòng trạng thái bên phải."""
+        if self.is_spectator:
+            return "Che do KHAN GIA", X_COLOR
+        if self.game_over:
+            return "Tran dau ket thuc", TEXT
+        if self.my_mark not in ("X", "O"):
+            return f"Luot hien tai: {self.turn}", TEXT
+        if self.turn == self.my_mark:
+            return "Den luot BAN", GREEN
+        return "Doi doi thu danh...", TEXT
+
     def draw(self, screen: pygame.Surface) -> None:
         screen.fill((245, 235, 220))
         text = self.font.render(f"Phong dau: {self.room_id}", True, (20, 20, 20))
@@ -164,7 +207,7 @@ class GameScene(BaseScene):
         board_px = cell * BOARD_SIZE
 
         # tô ô đang trỏ chuột (vẽ trước lưới để lưới đè lên)
-        if self.hover:
+        if self.hover and not self.game_over:
             r, c = self.hover
             pygame.draw.rect(screen, HOVER,
                              (MARGIN + c * cell, TOP + r * cell, cell, cell))
@@ -192,15 +235,24 @@ class GameScene(BaseScene):
 
         # thông tin bên phải bàn cờ
         side_x = MARGIN * 2 + board_px
-        if self.is_spectator:
-            screen.blit(self.font.render("Che do KHAN GIA", True, X_COLOR), (side_x, TOP))
-        elif self.hover:
+        status_text, status_color = self._status()
+        screen.blit(self.font.render(status_text, True, status_color), (side_x, TOP))
+        if self.my_mark in ("X", "O"):
+            mark_color = X_COLOR if self.my_mark == "X" else O_COLOR
+            screen.blit(self.font.render(f"Quan cua ban: {self.my_mark}", True, mark_color),
+                        (side_x, TOP + 30))
+        if self.hover and not self.is_spectator and not self.game_over:
             info = f"O: ({self.hover[0]}, {self.hover[1]})"
-            screen.blit(self.font.render(info, True, TEXT), (side_x, TOP))
-
-        # thông báo lỗi từ server
+            screen.blit(self.font.render(info, True, TEXT), (side_x, TOP + 60))
         if self.notice:
             screen.blit(self.font.render(self.notice, True, X_COLOR), (side_x, TOP + 100))
+
+        # kết quả trận: dải chữ ở giữa bàn cờ
+        if self.game_over and self.result_text:
+            banner = pygame.Rect(MARGIN, TOP + board_px // 2 - 30, board_px, 60)
+            pygame.draw.rect(screen, (30, 34, 45), banner, border_radius=8)
+            msg = self.font.render(self.result_text, True, (250, 204, 21))
+            screen.blit(msg, msg.get_rect(center=banner.center))
 
     #  vẽ một quân X hoặc O tại ô (row, col)
     def _draw_piece(self, screen, row, col, mark, cell):
