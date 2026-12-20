@@ -20,6 +20,23 @@ class LobbyScene:
 
         self.on_login = None
         self.on_challenge = None
+        self.on_login = None
+        self.on_challenge = None
+        self.on_challenge_res = None
+
+        # Trạng thái popup lời mời thách đấu
+        self.inviter = None
+        self.popup_box = pygame.Rect(
+            (self.width - 420) // 2, (self.height - 220) // 2, 420, 220
+        )
+        self.accept_btn = pygame.Rect(
+            self.popup_box.x + 55, self.popup_box.y + 145, 140, 44
+        )
+        self.decline_btn = pygame.Rect(
+            self.popup_box.x + 225, self.popup_box.y + 145, 140, 44
+        )
+
+        pygame.key.start_text_input()
 
         pygame.key.start_text_input()
 
@@ -27,11 +44,33 @@ class LobbyScene:
         self.players = players
 
     def set_logged_in(self, username):
+        def set_invite(self, inviter_name):
+        self.inviter = inviter_name
+        if inviter_name:
+            self.message = f"{inviter_name} đang mời bạn thách đấu!"
         self.username = username
         self.is_logged_in = True
         self.message = f"Xin chào, {username}!"
 
     def handle_event(self, event):
+        # Đang hiện popup thách đấu thì chỉ nhận click Chấp nhận / Từ chối
+        if self.inviter:
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if self.accept_btn.collidepoint(event.pos):
+                    inviter = self.inviter
+                    self.inviter = None
+                    self.message = f"Đã chấp nhận đấu với {inviter}..."
+                    if self.on_challenge_res:
+                        self.on_challenge_res(inviter, True)
+                elif self.decline_btn.collidepoint(event.pos):
+                    inviter = self.inviter
+                    self.inviter = None
+                    self.message = f"Đã từ chối lời mời của {inviter}."
+                    if self.on_challenge_res:
+                        self.on_challenge_res(inviter, False)
+            return
+
+        if event.type == pygame.TEXTINPUT and not self.is_logged_in:handle_event(self, event):
         if event.type == pygame.TEXTINPUT and not self.is_logged_in:
             if len(self.username) < 15:
                 self.username += event.text
