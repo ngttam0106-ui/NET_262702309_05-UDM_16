@@ -1,7 +1,7 @@
 import pygame
-from client.scene_base import BaseScene                 
-from common.constants import BOARD_SIZE, MsgType        
-from common.packet import Packet                        
+from client.scene_base import BaseScene
+from common.constants import BOARD_SIZE, MsgType
+from common.packet import Packet
 
 MARGIN = 30      # lề trái / phải / dưới của bàn cờ
 TOP = 60         # lề trên, chừa chỗ cho dòng "Phong dau"
@@ -14,18 +14,52 @@ O_COLOR = (40, 80, 200)    # màu quân O
 TEXT = (20, 20, 20)        # màu chữ
 
 
-class GameScene(BaseScene):                             
-    def __init__(self, app, init_data: dict):          
-        super().__init__(app)                          
-        self.font = pygame.font.SysFont("arial", 20)    
-        self.room_id = init_data.get("room_id", "")     
-        self.grid = [["" for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]  
-        self.is_spectator: bool = init_data.get("is_spectator", False)            
+class GameScene(BaseScene):
+    def __init__(self, app, init_data: dict):
+        super().__init__(app)
+        self.font = pygame.font.SysFont("arial", 20)
+        self.room_id = init_data.get("room_id", "")
+        self.grid = [["" for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]
+        self.is_spectator: bool = init_data.get("is_spectator", False)
 
         # font nhỏ cho nhãn số hàng/cột
         self.small_font = pygame.font.SysFont("arial", 12)
         # ô đang được trỏ chuột, dạng (row, col) hoặc None
         self.hover = None
+
+        # trạng thái ván đấu (tuần 2) 
+        # LobbyScene vẫn đang là scene hiện tại lúc GameScene được tạo, đọc tên từ đó
+        lobby = getattr(app, "current_scene", None)
+        self.my_name: str = getattr(lobby, "username", "")
+        self.my_mark: str = self._detect_my_mark(init_data)  # "X", "O" hoặc "" (chưa biết)
+        self.turn = "X"            # quân đang tới lượt, X đi trước (BR-01)
+        self.waiting = False       # đã gửi MOVE, đang chờ server trả lời
+        self.pending = None        # (row, col) nước đi mình vừa gửi
+        self.game_over = False     # True khi nhận GAME_OVER
+        self.result_text = ""      # dòng kết quả hiện giữa bàn cờ
+        self.last_symbol = ""      # quân vừa đi gần nhất
+        self.notice = ""           # thông báo lỗi ngắn từ server
+        self.notice_time = 0.0     # thời gian còn lại của thông báo
+
+    # Xác định quân cờ của mình từ gói GAME_START (nếu gói có thông tin)
+    def _detect_my_mark(self, init_data: dict) -> str:
+        if self.is_spectator:
+            return ""
+        # Cách 1: gói có ghi sẵn quân cờ của mình
+        for key in ("symbol", "mark", "role", "my_symbol", "my_role"):
+            value = str(init_data.get(key, "")).upper().replace("PLAYER_", "")
+            if value in ("X", "O"):
+                return value
+        # Cách 2: so tên mình với tên hai đấu thủ trong gói
+        if self.my_name:
+            for key, mark in (("player_x", "X"), ("x_player", "X"), ("x", "X"),
+                              ("player_o", "O"), ("o_player", "O"), ("o", "O")):
+                value = init_data.get(key)
+                if isinstance(value, dict):
+                    value = value.get("username")
+                if value == self.my_name:
+                    return mark
+        return ""  # Cách 3: sẽ tự suy ra từ BOARD_UPDATE đầu tiên
 
     # Tính cạnh một ô sao cho bàn cờ vừa khít cửa sổ
     def _cell_size(self, size) -> int:
@@ -46,9 +80,9 @@ class GameScene(BaseScene):
             return row, col
         return None
 
-    def handle_event(self, event: pygame.event.Event) -> None:   
-        if self.is_spectator:                                     
-            return                                                
+    def handle_event(self, event: pygame.event.Event) -> None:
+        if self.is_spectator:
+            return
 
         # bắt chuột di chuyển để tô ô đang trỏ
         if event.type == pygame.MOUSEMOTION:
@@ -59,13 +93,13 @@ class GameScene(BaseScene):
             if cell:
                 print(f"Click ô (row={cell[0]}, col={cell[1]})")
 
-    def handle_packet(self, packet: Packet) -> None:             
-        pass                                                     
+    def handle_packet(self, packet: Packet) -> None:
+        pass
 
-    def update(self, dt: float) -> None:                          
-        pass                                                      
+    def update(self, dt: float) -> None:
+        pass
 
-    def draw(self, screen: pygame.Surface) -> None:               
+    def draw(self, screen: pygame.Surface) -> None:
         screen.fill((245, 235, 220))
         text = self.font.render(f"Phong dau: {self.room_id}", True, (20, 20, 20))
         screen.blit(text, (20, 20))
