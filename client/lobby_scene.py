@@ -25,6 +25,8 @@ class LobbyScene(BaseScene):
 
         self.players: list[dict] = []
         self.challenge_buttons: list[tuple[pygame.Rect, str]] = []
+        self.active_rooms: list[dict] = []
+        self.watch_buttons: list[tuple[pygame.Rect, str]] = []
 
         self.input_box = pygame.Rect(50, 95, 300, 40)
         self.join_btn = pygame.Rect(370, 95, 130, 40)
@@ -94,6 +96,14 @@ class LobbyScene(BaseScene):
                         self.message = f"Da gui loi moi toi {strip_vn(target_name)}!"
                     return
 
+            for btn_rect, room_id in self.watch_buttons:
+                if btn_rect.collidepoint(event.pos) and self.is_logged_in:
+                    self.app.network.send(
+                        Packet(MsgType.SPECTATE_JOIN, {"room_id": room_id})
+                    )
+                    self.message = "Dang vao xem tran..."
+                    return
+
     def _submit_login(self) -> None:
         name = self.username.strip()
         if len(name) < 2:
@@ -122,6 +132,8 @@ class LobbyScene(BaseScene):
                 u if isinstance(u, dict) else {"username": str(u), "status": "Ranh"}
                 for u in raw_users
             ]
+        elif t == MsgType.ROOM_LIST:
+            self.active_rooms = data.get("rooms", [])
         elif t == MsgType.CHALLENGE_REQ:
             self.inviter = data.get("from_user")
             if self.inviter:
@@ -135,6 +147,14 @@ class LobbyScene(BaseScene):
 
             pygame.key.stop_text_input()
             self.app.change_scene(GameScene(self.app, data))
+        elif t == MsgType.FULL_STATE_SYNC:
+            from client.game_scene import GameScene
+
+            pygame.key.stop_text_input()
+            scene = GameScene(self.app, {**data, "is_spectator": True})
+            scene.grid = [row[:] for row in data.get("board", scene.grid)]
+            scene.turn = data.get("current_turn", "X")
+            self.app.change_scene(scene)
 
     def update(self, dt: float) -> None:
         pass
@@ -195,6 +215,25 @@ class LobbyScene(BaseScene):
             y += 55
             if y > self.height - 50:
                 break
+
+        y += 20
+        rooms_title = self.font.render("Phong dang dau:", True, (255, 255, 255))
+        screen.blit(rooms_title, (50, y))
+        self.watch_buttons.clear()
+        y += 35
+        for room in self.active_rooms:
+            if y > self.height - 50:
+                break
+            room_id = room.get("room_id", "")
+            players = f"{strip_vn(room.get('player_x', ''))} vs {strip_vn(room.get('player_o', ''))}"
+            screen.blit(self.font.render(players, True, (255, 255, 255)), (50, y + 5))
+            if self.is_logged_in:
+                button = pygame.Rect(self.width - 175, y, 125, 32)
+                pygame.draw.rect(screen, (59, 130, 246), button, border_radius=5)
+                label = self.font.render("Xem tran", True, (255, 255, 255))
+                screen.blit(label, label.get_rect(center=button.center))
+                self.watch_buttons.append((button, room_id))
+            y += 40
 
         # Ve popup BEN NGOAI vong lap for
         if self.inviter:
