@@ -1,4 +1,5 @@
 import pygame
+from client.lobby_scene import strip_vn
 from client.scene_base import BaseScene
 from common.constants import BOARD_SIZE, MsgType
 from common.packet import Packet
@@ -99,6 +100,11 @@ class GameScene(BaseScene):
         self.waiting = True          # khóa click cho tới khi server trả lời
         self.pending = (row, col)
 
+    # Hiện thông báo ngắn (lỗi từ server) bên phải bàn cờ trong 3 giây
+    def _show_notice(self, msg: str) -> None:
+        self.notice = strip_vn(str(msg))
+        self.notice_time = 3.0
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if self.is_spectator:
             return
@@ -113,10 +119,41 @@ class GameScene(BaseScene):
                 self._send_move(cell[0], cell[1])
 
     def handle_packet(self, packet: Packet) -> None:
-        pass
+        t = packet.type
+        d = packet.data
+
+        # server báo có nước đi hợp lệ: đặt quân và đổi lượt
+        if t == MsgType.BOARD_UPDATE:
+            row, col, symbol = d.get("row"), d.get("col"), d.get("symbol")
+            if (
+                isinstance(row, int) and isinstance(col, int)
+                and 0 <= row < BOARD_SIZE and 0 <= col < BOARD_SIZE
+                and symbol in ("X", "O")
+            ):
+                self.grid[row][col] = symbol
+                self.last_symbol = symbol
+                # Cách 3: tự suy ra quân của mình nếu chưa biết
+                if not self.is_spectator and self.my_mark == "":
+                    if self.pending == (row, col):
+                        self.my_mark = symbol                         # nước đi của chính mình
+                    else:
+                        self.my_mark = "O" if symbol == "X" else "X"  # nước đi của đối thủ
+            self.turn = d.get("next_turn", self.turn)
+            self.waiting = False
+            self.pending = None
+
+        # server từ chối nước đi (sai lượt, ô đã đánh...): hiện lỗi, mở khóa click
+        elif t == MsgType.ERROR:
+            self.waiting = False
+            self.pending = None
+            self._show_notice(d.get("msg", "Co loi xay ra"))
 
     def update(self, dt: float) -> None:
-        pass
+        # đếm ngược để tự tắt thông báo lỗi sau vài giây
+        if self.notice_time > 0:
+            self.notice_time -= dt
+            if self.notice_time <= 0:
+                self.notice = ""
 
     def draw(self, screen: pygame.Surface) -> None:
         screen.fill((245, 235, 220))
@@ -160,6 +197,10 @@ class GameScene(BaseScene):
         elif self.hover:
             info = f"O: ({self.hover[0]}, {self.hover[1]})"
             screen.blit(self.font.render(info, True, TEXT), (side_x, TOP))
+
+        # thông báo lỗi từ server
+        if self.notice:
+            screen.blit(self.font.render(self.notice, True, X_COLOR), (side_x, TOP + 100))
 
     #  vẽ một quân X hoặc O tại ô (row, col)
     def _draw_piece(self, screen, row, col, mark, cell):
