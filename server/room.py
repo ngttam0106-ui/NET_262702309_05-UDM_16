@@ -60,15 +60,37 @@ class GameRoom:
                 "winner" : winner, "reason" : reason
             }))
             self.on_finish_callback(self, winner, reason)
+
     def add_spectator(self, spectator: Player) -> None:
-        with self.lock:
-        
-            pass
+        with self.lock:  # Khóa phòng để tránh thay đổi bàn cờ cùng lúc
+            # Chỉ cho vào xem khi trận còn diễn ra và người này chưa ở phòng khác
+            if not self.is_active or spectator.room_id is not None:
+                spectator.send(Packet(MsgType.ERROR, {"msg": "Khong the vao xem tran."}))
+                return
+
+            # Ghi nhận người này là khán giả của phòng
+            self.spectators.append(spectator)
+            spectator.room_id = self.room_id
+            spectator.role = PlayerRole.SPECTATOR
+
+            # Gửi bàn cờ hiện tại để người vào giữa trận nhìn thấy các nước đã đánh
+            spectator.send(Packet(MsgType.FULL_STATE_SYNC, {
+                "room_id": self.room_id,
+                "player_x": self.player_x.username,
+                "player_o": self.player_o.username,
+                "board": [row[:] for row in self.board.grid],
+                "current_turn": self.current_turn.value,
+                "time_left": self.remaining_time,
+                "is_spectator": True,
+            }))
+
 
     def remove_spectator(self, spectator: Player) -> None:
         with self.lock:
             if spectator in self.spectators:
-                self.spectators.remove(spectator)
+                self.spectators.remove(spectator)  # Xóa khỏi danh sách người xem
+                spectator.room_id = None           # Không còn thuộc phòng này
+                spectator.role = PlayerRole.NONE    # Trở lại trạng thái ở sảnh
 
     def handle_disconnect(self, player: Player) -> None:
         
