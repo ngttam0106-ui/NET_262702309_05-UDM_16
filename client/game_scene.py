@@ -1,5 +1,5 @@
 import pygame
-from client.lobby_scene import strip_vn
+from client.lobby_scene import LobbyScene, strip_vn
 from client.scene_base import BaseScene
 from common.constants import BOARD_SIZE, MsgType
 from common.packet import Packet
@@ -40,6 +40,8 @@ class GameScene(BaseScene):
         # LobbyScene vẫn đang là scene hiện tại lúc GameScene được tạo, đọc tên từ đó
         lobby = getattr(app, "current_scene", None)
         self.my_name: str = getattr(lobby, "username", "")
+        self.latest_players = list(getattr(lobby, "players", []))
+        self.latest_rooms = list(getattr(lobby, "active_rooms", []))
         self.my_mark: str = self._detect_my_mark(init_data)  # "X", "O" hoặc "" (chưa biết)
         self.turn = "X"            # quân đang tới lượt, X đi trước (BR-01)
         self.waiting = False       # đã gửi MOVE, đang chờ server trả lời
@@ -49,6 +51,7 @@ class GameScene(BaseScene):
         self.last_symbol = ""      # quân vừa đi gần nhất
         self.notice = ""           # thông báo lỗi ngắn từ server
         self.notice_time = 0.0     # thời gian còn lại của thông báo
+        self.leaving = False       # Đã gửi yêu cầu đầu hàng, chờ Server trả kết quả
 
     # Xác định quân cờ của mình từ gói GAME_START (nếu gói có thông tin)
     def _detect_my_mark(self, init_data: dict) -> str:
@@ -113,8 +116,36 @@ class GameScene(BaseScene):
         self.notice = strip_vn(str(msg))
         self.notice_time = 3.0
 
+    def _leave_button(self) -> pygame.Rect:
+        cell = self._cell_size(self.app.screen.get_size())
+        side_x = MARGIN * 2 + cell * BOARD_SIZE
+        return pygame.Rect(side_x, TOP + 190, 200, 42)
+
+    def _back_to_lobby(self) -> None:
+        lobby = LobbyScene(self.app)
+        lobby.username = self.my_name
+        lobby.is_logged_in = True
+        lobby.players = self.latest_players
+        lobby.active_rooms = self.latest_rooms
+        lobby.message = "Da ve sanh."
+        pygame.key.stop_text_input()
+        self.app.change_scene(lobby)
+
     def handle_event(self, event: pygame.event.Event) -> None:
-        if self.is_spectator:
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self._leave_button().collidepoint(event.pos):
+                if self.game_over:
+                    self._back_to_lobby()
+                elif self.is_spectator:
+                    self.app.network.send(Packet(MsgType.SPECTATE_LEAVE))
+                    self._back_to_lobby()
+                elif not self.leaving:
+                    self.app.network.send(Packet(MsgType.LEAVE_ROOM))
+                    self.leaving = True
+                    self._show_notice("Dang roi phong...")
+                return
+
+        if self.is_spectator or self.leaving:
             return
 
         # bắt chuột di chuyển để tô ô đang trỏ
@@ -172,12 +203,18 @@ class GameScene(BaseScene):
                     label = REASON_LABEL.get(reason, reason)
                     who = "BAN THANG" if i_won else "BAN THUA"
                     self.result_text = f"{who} ({label})"
+            if self.leaving:
+                self._back_to_lobby()
 
         # server từ chối nước đi (sai lượt, ô đã đánh...): hiện lỗi, mở khóa click
         elif t == MsgType.ERROR:
             self.waiting = False
             self.pending = None
             self._show_notice(d.get("msg", "Co loi xay ra"))
+        elif t == MsgType.ONLINE_LIST:
+            self.latest_players = d.get("users", [])
+        elif t == MsgType.ROOM_LIST:
+            self.latest_rooms = d.get("rooms", [])
 
     def update(self, dt: float) -> None:
         # đếm ngược để tự tắt thông báo lỗi sau vài giây
@@ -246,6 +283,19 @@ class GameScene(BaseScene):
             screen.blit(self.font.render(info, True, TEXT), (side_x, TOP + 60))
         if self.notice:
             screen.blit(self.font.render(self.notice, True, X_COLOR), (side_x, TOP + 100))
+
+        button = self._leave_button()
+        pygame.draw.rect(screen, (190, 55, 55), button, border_radius=6)
+        if self.game_over:
+            label = "Ve sanh"
+        elif self.is_spectator:
+            label = "Roi phong"
+        elif self.leaving:
+            label = "Dang roi..."
+        else:
+            label = "Thoat phong"
+        button_text = self.font.render(label, True, (255, 255, 255))
+        screen.blit(button_text, button_text.get_rect(center=button.center))
 
         # kết quả trận: dải chữ ở giữa bàn cờ
         if self.game_over and self.result_text:
