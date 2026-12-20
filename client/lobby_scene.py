@@ -5,9 +5,11 @@ from common.constants import MsgType
 from common.packet import Packet
 
 
-def strip_vn(text: str) -> str:
+def strip_vn(text: str | None) -> str:
     """Chuyen chuoi tieng Viet co dau sang khong dau de tranh loi font."""
-    text = text.replace("đ", "d").replace("Đ", "D")
+    if text is None:
+        return ""
+    text = str(text).replace("đ", "d").replace("Đ", "D")
     normalized = unicodedata.normalize("NFD", text)
     return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
 
@@ -17,6 +19,7 @@ class LobbyScene(BaseScene):
         super().__init__(app)
         self.width, self.height = app.screen.get_size()
         self.font = pygame.font.SysFont("arial", 20)
+        self.small_font = pygame.font.SysFont("arial", 16)
         self.title_font = pygame.font.SysFont("arial", 28, bold=True)
 
         self.username = ""
@@ -50,23 +53,25 @@ class LobbyScene(BaseScene):
         if self.inviter:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if self.accept_btn.collidepoint(event.pos):
+                    inviter = self.inviter
+                    self.inviter = None
                     self.app.network.send(
                         Packet(
                             MsgType.CHALLENGE_RES,
-                            {"from_user": self.inviter, "accepted": True},
+                            {"from_user": inviter, "accepted": True},
                         )
                     )
-                    self.message = f"Da chap nhan dau voi {strip_vn(self.inviter)}..."
-                    self.inviter = None
+                    self.message = f"Da chap nhan dau voi {strip_vn(inviter)}..."
                 elif self.decline_btn.collidepoint(event.pos):
+                    inviter = self.inviter
+                    self.inviter = None
                     self.app.network.send(
                         Packet(
                             MsgType.CHALLENGE_RES,
-                            {"from_user": self.inviter, "accepted": False},
+                            {"from_user": inviter, "accepted": False},
                         )
                     )
-                    self.message = f"Da tu choi loi moi cua {strip_vn(self.inviter)}."
-                    self.inviter = None
+                    self.message = f"Da tu choi loi moi cua {strip_vn(inviter)}."
             return
 
         if event.type == pygame.TEXTINPUT and not self.is_logged_in:
@@ -117,43 +122,64 @@ class LobbyScene(BaseScene):
 
     def handle_packet(self, packet: Packet) -> None:
         t = packet.type
-        data = packet.data
+        data = packet.data if isinstance(packet.data, dict) else {}
 
         if t == MsgType.LOGIN_OK:
-            self.username = data.get("username", self.username.strip())
+            self.username = data.get("username") or self.username.strip()
             self.is_logged_in = True
+            self.inviter = None
             self.message = f"Xin chao, {strip_vn(self.username)}!"
             pygame.key.stop_text_input()
         elif t == MsgType.ERROR:
-            self.message = strip_vn(data.get("msg", "Co loi xay ra tu Server."))
+            self.message = strip_vn(data.get("msg") or "Co loi xay ra tu Server.")
         elif t == MsgType.ONLINE_LIST:
-            raw_users = data.get("users", [])
+            raw_users = data.get("users") or []
             self.players = [
                 u if isinstance(u, dict) else {"username": str(u), "status": "Ranh"}
                 for u in raw_users
             ]
         elif t == MsgType.ROOM_LIST:
-            self.active_rooms = data.get("rooms", [])
+            raw_rooms = data.get("rooms") or []
+            self.active_rooms = [r for r in raw_rooms if isinstance(r, dict)]
         elif t == MsgType.CHALLENGE_REQ:
-            self.inviter = data.get("from_user")
-            if self.inviter:
-                self.message = f"{strip_vn(self.inviter)} dang moi ban thach dau!"
+            sender = data.get("from_user")
+            if not sender or not self.is_logged_in or sender == self.username:
+                return
+            # Dang mo popup cua nguoi khac thi tu dong tu choi loi moi moi den
+            if self.inviter and self.inviter != sender:
+                self.app.network.send(
+                    Packet(
+                        MsgType.CHALLENGE_RES,
+                        {"from_user": sender, "accepted": False},
+                    )
+                )
+                return
+            self.inviter = sender
+            self.message = f"{strip_vn(self.inviter)} dang moi ban thach dau!"
         elif t == MsgType.CHALLENGE_RES:
-            if not data.get("accepted", False):
-                other = strip_vn(data.get("from_user", "Doi thu"))
+            other = strip_vn(data.get("from_user") or "Doi thu")
+            if data.get("accepted") is True:
+                self.message = f"{other} da chap nhan! Dang vao van..."
+            else:
                 self.message = f"{other} da tu choi loi moi thach dau."
         elif t == MsgType.GAME_START:
+            # Import trong ham de tranh circular import voi client.game_scene
             from client.game_scene import GameScene
 
+            self.inviter = None
             pygame.key.stop_text_input()
             self.app.change_scene(GameScene(self.app, data))
         elif t == MsgType.FULL_STATE_SYNC:
             from client.game_scene import GameScene
 
+            self.inviter = None
             pygame.key.stop_text_input()
-            scene = GameScene(self.app, {**data, "is_spectator": True})
-            scene.grid = [row[:] for row in data.get("board", scene.grid)]
-            scene.turn = data.get("current_turn", "X")
+            is_spec = data.get("is_spectator", True)
+            scene = GameScene(self.app, {**data, "is_spectator": is_spec})
+            board_data = data.get("board") or data.get("grid")
+            if isinstance(board_data, list):
+                scene.grid = [row[:] for row in board_data]
+            scene.turn = data.get("current_turn") or data.get("turn") or "X"
             self.app.change_scene(scene)
 
     def update(self, dt: float) -> None:
@@ -189,8 +215,8 @@ class LobbyScene(BaseScene):
         self.challenge_buttons.clear()
         y = 228
         for p in self.players:
-            uname = p.get("username", "")
-            status_raw = p.get("status", "Ranh")
+            uname = p.get("username") or ""
+            status_raw = p.get("status") or "Ranh"
             status_display = strip_vn(status_raw)
 
             row_rect = pygame.Rect(50, y, self.width - 100, 45)
@@ -224,8 +250,8 @@ class LobbyScene(BaseScene):
         for room in self.active_rooms:
             if y > self.height - 50:
                 break
-            room_id = room.get("room_id", "")
-            players = f"{strip_vn(room.get('player_x', ''))} vs {strip_vn(room.get('player_o', ''))}"
+            room_id = room.get("room_id") or ""
+            players = f"{strip_vn(room.get('player_x') or '')} vs {strip_vn(room.get('player_o') or '')}"
             screen.blit(self.font.render(players, True, (255, 255, 255)), (50, y + 5))
             if self.is_logged_in:
                 button = pygame.Rect(self.width - 175, y, 125, 32)
@@ -254,9 +280,10 @@ class LobbyScene(BaseScene):
                 p_title.get_rect(center=(self.popup_box.centerx, self.popup_box.y + 50)),
             )
 
-            p_msg = self.font.render(
-                f"{strip_vn(self.inviter)} muon dau Caro voi ban!", True, (220, 225, 235)
-            )
+            msg_text = f"{strip_vn(self.inviter)} muon dau Caro voi ban!"
+            p_msg = self.font.render(msg_text, True, (220, 225, 235))
+            if p_msg.get_width() > self.popup_box.width - 36:
+                p_msg = self.small_font.render(msg_text, True, (220, 225, 235))
             screen.blit(
                 p_msg,
                 p_msg.get_rect(center=(self.popup_box.centerx, self.popup_box.y + 98)),
