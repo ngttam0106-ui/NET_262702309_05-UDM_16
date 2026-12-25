@@ -17,6 +17,8 @@ class GameRoom:
         self.remaining_time: int = TURN_TIME_LIMIT
         self.lock = threading.Lock()
         self.is_active: bool = True
+        self.disconnect: Player | None = None
+        self.reconnect_left: int = 0
 
     def broadcast(self, packet: Packet) -> None:
         self.player_x.send(packet)
@@ -43,16 +45,25 @@ class GameRoom:
             with self.lock:
                 if not self.is_active:
                     return
-                self.remaining_time -= 1
-                self.broadcast(Packet(MsgType.TURN_TIMER,{
-                    "time_left": self.remaining_time, "current_turn": self.current_turn.value,
-                }))
-                if self.remaining_time == 0:
-                    if self.current_turn == PlayerRole.PLAYER_X:
-                        winner = self.player_o.username
-                    else:
-                        winner = self.player_x.username
-                    reason = "TIMEOUT"
+                if self.disconnect is not None:
+                    self.reconnect_left -= 1
+                    if self.reconnect_left == 0:
+                        if self.disconnect is self.player_x:
+                            winner = self.player_o.username
+                        else:
+                            winner = self.player_x.username
+                        reason = "DISCONNECT_TIMEOUT"
+                else:
+                    self.remaining_time -= 1
+                    self.broadcast(Packet(MsgType.TURN_TIMER,{
+                        "time_left": self.remaining_time, "current_turn": self.current_turn.value,
+                    }))
+                    if self.remaining_time == 0:
+                        if self.current_turn == PlayerRole.PLAYER_X:
+                            winner = self.player_o.username
+                        else:
+                            winner = self.player_x.username
+                        reason = "TIMEOUT"
                 if reason is not None: 
                     self.is_active = False    
             if reason is not None:
@@ -133,5 +144,11 @@ class GameRoom:
                 spectator.role = PlayerRole.NONE    # Trở lại trạng thái ở sảnh
 
     def handle_disconnect(self, player: Player) -> None:
-        
-        pass
+        with self.lock:
+            if not self.is_active or self.disconnect is not None:
+                return
+            self.disconnect = player
+            self.reconnect_left = RECONNECT_TIMEOUT
+            self.broadcast(Packet(MsgType.OPPONENT_DISCONNECTED,{
+                "username": player.username, "time_left": self.reconnect_left,
+            }))
