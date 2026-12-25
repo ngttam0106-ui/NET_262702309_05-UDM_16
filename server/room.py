@@ -152,3 +152,30 @@ class GameRoom:
             self.broadcast(Packet(MsgType.OPPONENT_DISCONNECTED,{
                 "username": player.username, "time_left": self.reconnect_left,
             }))
+
+    def handle_reconnect(self, player: Player) -> None:
+        with self.lock:
+            if not self.is_active:
+                return
+            if self.disconnect is player:
+                self.disconnect = None
+            player.send(Packet(MsgType.FULL_STATE_SYNC,{
+                "room_id": self.room_id,
+                "player_x": self.player_x.username,
+                "player_o": self.player_o.username,
+                "board": [row[:] for row in self.board.grid],
+                "current_turn": self.current_turn.value,
+                "time_left": self.remaining_time,
+                "is_spectator": False,
+            }))
+            self.broadcast(Packet(MsgType.OPPONENT_RECONNECTED,{
+                "username": player.username,
+            }))
+            other = self.player_o if player is self.player_x else self.player_x 
+            if not other.is_connected and self.disconnect is None:
+                self.disconnect = other
+                self.reconnect_left = RECONNECT_TIMEOUT
+                self.broadcast(Packet(MsgType.OPPONENT_DISCONNECTED,{
+                    "username": other.username, "time_left": self.reconnect_left,
+                }))
+
