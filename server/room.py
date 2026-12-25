@@ -1,4 +1,5 @@
 import threading
+import time
 from common.constants import MsgType, PlayerRole, TURN_TIME_LIMIT, RECONNECT_TIMEOUT
 from common.packet import Packet
 from server.board import CaroBoard
@@ -23,11 +24,50 @@ class GameRoom:
         for spec in list(self.spectators):
             spec.send(packet)
 
+    def start(self) -> None:
+        self.broadcast(Packet(MsgType.GAME_START, {
+            "room_id": self.room_id,
+            "player_x": self.player_x.username,
+            "player_o": self.player_o.username,
+            "current_turn": self.current_turn,
+            "time_left": self.remaining_time,
+            "board": self.board.grid,
+        }))
+        threading.Thread(target= self._timer_loop, daemon=True).start()
+
+    def _timer_loop(self) -> None:
+        while True:
+            time.sleep(1)
+            winner = None 
+            reason = None
+            with self.lock:
+                if not self.is_active:
+                    return
+                self.remaining_time -= 1
+                self.broadcast(Packet(MsgType.TURN_TIMER,{
+                    "time_left": self.remaining_time, "current_turn": self.current_turn.value,
+                }))
+                if self.remaining_time == 0:
+                    if self.current_turn == PlayerRole.PLAYER_X:
+                        winner = self.player_o.username
+                    else:
+                        winner = self.player_x.username
+                    reason = "TIMEOUT"
+                if reason is not None: 
+                    self.is_active = False    
+            if reason is not None:
+                self.broadcast(Packet(MsgType.GAME_OVER,{
+                    "winner": winner, "reason": reason,
+                }))
+                self.on_finish_callback(self,winner,reason)
+                return
+
     def handle_move(self, player: Player, row: int, col: int) -> None:
         winner = None
         reason = None
         with self.lock:
-            if not self.is_active: return
+            if not self.is_active: 
+                return
             if player is self.player_x:
                 symbol = "X"
             elif player is self.player_o:
