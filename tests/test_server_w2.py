@@ -25,8 +25,15 @@ class FakeClient:
 
     def recv_until(self, target_type: MsgType, timeout: float = 3.0) -> Packet:
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            pkt = self.channel.recv_packet()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.channel.sock.settimeout(remaining)
+            try:
+                pkt = self.channel.recv_packet()
+            except TimeoutError as exc:
+                raise TimeoutError(f"[{self.name}] Khong nhan duoc {target_type.value}") from exc
             if pkt.type == target_type:
                 return pkt
         raise TimeoutError(f"[{self.name}] Khong nhan duoc {target_type.value}")
@@ -49,21 +56,22 @@ class ServerWeek2Test(unittest.TestCase):
         deadline = time.monotonic() + 2.0
         while not self.server.running and time.monotonic() < deadline:
             time.sleep(0.01)
-        self.port = self.server.port
         self.clients: list[FakeClient] = []
+        self.assertTrue(self.server.running, "Server khong khoi dong duoc")
+        self.port = self.server.port
 
     def tearDown(self):
-        for c in self.clients:
-            c.close()
-        self.server.stop()
-        self.thread.join(timeout=2.0)
-    def tearDown(self):
+        with self.server.lock:
+            active_rooms = list(self.server.rooms.values())
+        for r in active_rooms:
+            r.is_active = False
         for c in self.clients:
             c.close()
         self.server.stop()
         self.thread.join(timeout=2.0)
         gc.collect()
         self._tmpdir.cleanup()
+
     def make_client(self, name: str) -> FakeClient:
         c = FakeClient("127.0.0.1", self.port, name)
         self.clients.append(c)
@@ -88,7 +96,7 @@ class ServerWeek2Test(unittest.TestCase):
         b.login()
         b.send(MsgType.CHALLENGE_RES, {"from_user": "A", "accepted": True})
         err = b.recv_until(MsgType.ERROR)
-        self.assertIn("khong ton tai", err.data["msg"])
+        self.assertIn("khong co loi moi", err.data["msg"].lower())
         self.assertEqual(len(self.server.rooms), 0)
 
     def test_challenge_declined(self):
@@ -199,13 +207,15 @@ class ServerWeek2Test(unittest.TestCase):
 
         player_a = self.server.players["A"]
         old_channel = player_a.channel
-        # Gia lap A da reconnect voi channel moi
-        player_a.channel = object()
-        player_a.is_connected = True
-        self.server._handle_disconnect(player_a, old_channel)
-        self.assertTrue(player_a.is_connected)
-        # Tra lai channel that de tearDown dong sach
-        player_a.channel = old_channel
+        try:
+            # Gia lap A da reconnect voi channel moi
+            player_a.channel = object()
+            player_a.is_connected = True
+            self.server._handle_disconnect(player_a, old_channel)
+            self.assertTrue(player_a.is_connected)
+        finally:
+            # Tra lai channel that de tearDown dong sach
+            player_a.channel = old_channel
 
     def test_two_rooms_real_moves_with_room_mock(self):
         # Test end-to-end MOVE -> BOARD_UPDATE -> GAME_OVER doc lap giua 2 phong
@@ -213,6 +223,8 @@ class ServerWeek2Test(unittest.TestCase):
 
         class WorkingMockRoom(orig_cls):
             def handle_move(self, player, row, col):
+                win_payload = None
+                update_payload = None
                 with self.lock:
                     if not self.is_active or player.role != self.current_turn:
                         return
@@ -220,17 +232,25 @@ class ServerWeek2Test(unittest.TestCase):
                         return
                     if self.board.check_win(row, col, player.role.value):
                         self.is_active = False
-                        self.broadcast(Packet(MsgType.GAME_OVER, {"winner": player.username, "reason": "5_IN_A_ROW"}))
-                        self.on_finish_callback(self, player.username, "5_IN_A_ROW")
-                        return
-                    self.current_turn = (
-                        PlayerRole.PLAYER_O if self.current_turn == PlayerRole.PLAYER_X else PlayerRole.PLAYER_X
-                    )
-                    self.broadcast(Packet(MsgType.BOARD_UPDATE, {
-                        "room_id": self.room_id,
-                        "current_turn": self.current_turn.value,
-                        "last_move": [row, col, player.role.value],
-                    }))
+                        win_payload = {"winner": player.username, "reason": "5_IN_A_ROW"}
+                    else:
+                        self.current_turn = (
+                            PlayerRole.PLAYER_O
+                            if self.current_turn == PlayerRole.PLAYER_X
+                            else PlayerRole.PLAYER_X
+                        )
+                        update_payload = {
+                            "room_id": self.room_id,
+                            "current_turn": self.current_turn.value,
+                            "last_move": [row, col, player.role.value],
+                        }
+
+                # Nha room.lock truoc khi broadcast va goi callback de tranh deadlock
+                if win_payload is not None:
+                    self.broadcast(Packet(MsgType.GAME_OVER, win_payload))
+                    self.on_finish_callback(self, player.username, "5_IN_A_ROW")
+                elif update_payload is not None:
+                    self.broadcast(Packet(MsgType.BOARD_UPDATE, update_payload))
 
         server_app_mod.GameRoom = WorkingMockRoom
         try:
