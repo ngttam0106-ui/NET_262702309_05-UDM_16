@@ -28,8 +28,16 @@ class GameScene(BaseScene):
         super().__init__(app)
         self.font = pygame.font.SysFont("arial", 20)
         self.room_id = init_data.get("room_id", "")
-        self.grid = [["" for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]
-        self.is_spectator: bool = init_data.get("is_spectator", False)
+        raw_board = init_data.get("board")
+        if (
+            isinstance(raw_board, list)
+            and len(raw_board) == BOARD_SIZE
+            and all(isinstance(row, list) and len(row) == BOARD_SIZE for row in raw_board)
+        ):
+            self.grid = [row[:] for row in raw_board]
+        else:
+            self.grid = [["" for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]
+        self.is_spectator: bool = bool(init_data.get("is_spectator", False))
 
         # font nhỏ cho nhãn số hàng/cột
         self.small_font = pygame.font.SysFont("arial", 12)
@@ -43,7 +51,10 @@ class GameScene(BaseScene):
         self.latest_players = list(getattr(lobby, "players", []))
         self.latest_rooms = list(getattr(lobby, "active_rooms", []))
         self.my_mark: str = self._detect_my_mark(init_data)  # "X", "O" hoặc "" (chưa biết)
-        self.turn = "X"            # quân đang tới lượt, X đi trước (BR-01)
+        init_turn = init_data.get("current_turn", "X")
+        if hasattr(init_turn, "value"):
+            init_turn = init_turn.value
+        self.turn = init_turn if init_turn in ("X", "O") else "X"            # quân đang tới lượt, X đi trước (BR-01)
         self.waiting = False       # đã gửi MOVE, đang chờ server trả lời
         self.pending = None        # (row, col) nước đi mình vừa gửi
         self.game_over = False     # True khi nhận GAME_OVER

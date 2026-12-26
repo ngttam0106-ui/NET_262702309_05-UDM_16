@@ -71,8 +71,9 @@ class ClientLeaveTest(unittest.TestCase):
         lobby.handle_packet(Packet(MsgType.ROOM_LIST, {
             "rooms": [{"room_id": "R1", "player_x": "Nha", "player_o": "Ban"}]
         }))
+        lobby.active_tab = "ROOMS"
         lobby.draw(app.screen)
-        watch = lobby.watch_buttons[0][0]
+        watch = lobby.spectate_buttons[0][0]
         lobby.handle_event(pygame.event.Event(
             pygame.MOUSEBUTTONDOWN, {"button": 1, "pos": watch.center}
         ))
@@ -81,7 +82,7 @@ class ClientLeaveTest(unittest.TestCase):
         board = [["" for _ in range(30)] for _ in range(30)]
         board[0][0] = "X"
         lobby.handle_packet(Packet(MsgType.FULL_STATE_SYNC, {
-            "room_id": "R1", "board": board, "current_turn": "O"
+            "room_id": "R1", "board": board, "current_turn": "O", "is_spectator": True
         }))
         scene = app.current_scene
         self.assertIsInstance(scene, GameScene)
