@@ -229,6 +229,8 @@ class CaroServer:
             if can_join and room is not None:
                 room.add_spectator(player)
                 if player.room_id == room.room_id:
+                    with self.lock:
+                        self._clear_challenges_for(player.username)
                     self.broadcast_online_list()
                     self.broadcast_room_list()
             else:
@@ -252,6 +254,7 @@ class CaroServer:
         target_name = str(data.get("to_user", "")).strip()
         if not target_name or target_name == sender.username:
             return
+        error_msg = "Nguoi choi khong kha dung hoac dang ban."
         with self.lock:
             target = self.players.get(target_name)
             if (
@@ -261,12 +264,13 @@ class CaroServer:
                 or sender.room_id is not None
             ):
                 target = None
+            elif (sender.username, target_name) in self.pending_challenges:
+                target = None
+                error_msg = "Ban da gui loi moi toi nguoi choi nay roi."
             else:
                 self.pending_challenges.add((sender.username, target_name))
         if target is None:
-            sender.send(
-                Packet(MsgType.ERROR, {"msg": "Nguoi choi khong kha dung hoac dang ban."})
-            )
+            sender.send(Packet(MsgType.ERROR, {"msg": error_msg}))
             return
         target.send(
             Packet(MsgType.CHALLENGE_REQ, {"from_user": sender.username, "to_user": target_name})

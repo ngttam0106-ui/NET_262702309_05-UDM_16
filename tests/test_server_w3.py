@@ -184,8 +184,13 @@ class ServerWeek3Test(unittest.TestCase):
             over = _recv_until(b, MsgType.GAME_OVER)
             self.assertEqual(over.data["winner"], "ToB")
             self.assertEqual(over.data["reason"], "DISCONNECT_TIMEOUT")
-            time.sleep(0.15)
-            matches = self.srv.repo.get_recent_matches(limit=5)
+            deadline = time.monotonic() + 2.0
+            matches = []
+            while time.monotonic() < deadline:
+                matches = self.srv.repo.get_recent_matches(limit=5)
+                if matches:
+                    break
+                time.sleep(0.05)
             self.assertEqual(len(matches), 1)
             self.assertEqual(matches[0]["room_id"], room_id)
             self.assertEqual(matches[0]["win_reason"], "DISCONNECT_TIMEOUT")
