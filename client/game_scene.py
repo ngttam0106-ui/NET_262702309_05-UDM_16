@@ -1,7 +1,7 @@
 import pygame
 from client.lobby_scene import LobbyScene, strip_vn
 from client.scene_base import BaseScene
-from common.constants import BOARD_SIZE, MsgType
+from common.constants import BOARD_SIZE, TURN_TIME_LIMIT, MsgType
 from common.packet import Packet
 
 MARGIN = 30      # lề trái / phải / dưới của bàn cờ
@@ -63,6 +63,10 @@ class GameScene(BaseScene):
         self.notice = ""           # thông báo lỗi ngắn từ server
         self.notice_time = 0.0     # thời gian còn lại của thông báo
         self.leaving = False       # Đã gửi yêu cầu đầu hàng, chờ Server trả kết quả
+
+        # đồng hồ đếm ngược mỗi lượt (tuần 3), lấy từ GAME_START / FULL_STATE_SYNC / TURN_TIMER
+        raw_time = init_data.get("time_left")
+        self.time_left = raw_time if type(raw_time) is int else None
 
     # Xác định quân cờ của mình từ gói GAME_START (nếu gói có thông tin)
     def _detect_my_mark(self, init_data: dict) -> str:
@@ -191,11 +195,22 @@ class GameScene(BaseScene):
             self.turn = d.get("next_turn", self.turn)
             self.waiting = False
             self.pending = None
+            self.time_left = TURN_TIME_LIMIT  # sang lượt mới, đồng hồ về lại 30s
+
+        # server phát mỗi giây: cập nhật số giây còn lại của lượt hiện tại
+        elif t == MsgType.TURN_TIMER:
+            left = d.get("time_left")
+            if type(left) is int:
+                self.time_left = left
+            turn = d.get("current_turn")
+            if turn in ("X", "O"):
+                self.turn = turn
 
         # server báo trận kết thúc: lưu kết quả, khóa bàn cờ
         elif t == MsgType.GAME_OVER:
             self.game_over = True
             self.waiting = False
+            self.time_left = None
             winner_raw = str(d.get("winner") or "")
             winner = strip_vn(winner_raw)
             reason = d.get("reason", "")
@@ -294,6 +309,12 @@ class GameScene(BaseScene):
             screen.blit(self.font.render(info, True, TEXT), (side_x, TOP + 60))
         if self.notice:
             screen.blit(self.font.render(self.notice, True, X_COLOR), (side_x, TOP + 100))
+
+        # đồng hồ đếm ngược của lượt, còn dưới 10 giây thì đổi sang màu đỏ
+        if self.time_left is not None and not self.game_over:
+            clock_color = X_COLOR if self.time_left <= 10 else TEXT
+            screen.blit(self.font.render(f"Con lai: {self.time_left}s", True, clock_color),
+                        (side_x, TOP + 130))
 
         button = self._leave_button()
         pygame.draw.rect(screen, (190, 55, 55), button, border_radius=6)
