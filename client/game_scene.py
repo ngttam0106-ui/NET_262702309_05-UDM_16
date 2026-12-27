@@ -39,6 +39,8 @@ class GameScene(BaseScene):
         else:
             self.grid = [["" for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]
         self.is_spectator: bool = bool(init_data.get("is_spectator", False))
+        self.player_x = str(init_data.get("player_x", ""))  # tên người cầm X
+        self.player_o = str(init_data.get("player_o", ""))  # tên người cầm O
 
         # font nhỏ cho nhãn số hàng/cột
         self.small_font = pygame.font.SysFont("arial", 12)
@@ -50,7 +52,7 @@ class GameScene(BaseScene):
         lobby = getattr(app, "current_scene", None)
         self.my_name: str = getattr(lobby, "username", "")
         self.latest_players = list(getattr(lobby, "players", []))
-        self.latest_rooms = list(getattr(lobby, "active_rooms", []))
+        self.latest_rooms = list(getattr(lobby, "rooms", getattr(lobby, "active_rooms", [])))
         self.my_mark: str = self._detect_my_mark(init_data)  # "X", "O" hoặc "" (chưa biết)
         init_turn = init_data.get("current_turn", "X")
         if hasattr(init_turn, "value"):
@@ -150,6 +152,7 @@ class GameScene(BaseScene):
         lobby.is_logged_in = True
         lobby.players = self.latest_players
         lobby.active_rooms = self.latest_rooms
+        lobby.rooms = self.latest_rooms  # LobbyScene vẽ tab phòng từ thuộc tính rooms
         lobby.message = "Da ve sanh."
         pygame.key.stop_text_input()
         self.app.change_scene(lobby)
@@ -317,7 +320,10 @@ class GameScene(BaseScene):
 
     def draw(self, screen: pygame.Surface) -> None:
         screen.fill((245, 235, 220))
-        text = self.font.render(f"Phong dau: {self.room_id}", True, (20, 20, 20))
+        title = f"Phong dau: {self.room_id}"
+        if self.player_x and self.player_o:
+            title += f"   X: {strip_vn(self.player_x)}  vs  O: {strip_vn(self.player_o)}"
+        text = self.font.render(title, True, (20, 20, 20))
         screen.blit(text, (20, 20))
 
         cell = self._cell_size(screen.get_size())
@@ -357,6 +363,9 @@ class GameScene(BaseScene):
         if self.my_mark in ("X", "O"):
             mark_color = X_COLOR if self.my_mark == "X" else O_COLOR
             screen.blit(self.font.render(f"Quan cua ban: {self.my_mark}", True, mark_color),
+                        (side_x, TOP + 30))
+        elif self.is_spectator and not self.game_over:
+            screen.blit(self.font.render(f"Luot hien tai: {self.turn}", True, TEXT),
                         (side_x, TOP + 30))
         if self.hover and not self.is_spectator and not self.game_over:
             info = f"O: ({self.hover[0]}, {self.hover[1]})"
