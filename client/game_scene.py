@@ -1,7 +1,8 @@
+import math
 import pygame
 from client.lobby_scene import LobbyScene, strip_vn
 from client.scene_base import BaseScene
-from common.constants import BOARD_SIZE, MsgType
+from common.constants import BOARD_SIZE, RECONNECT_TIMEOUT, TURN_TIME_LIMIT, MsgType
 from common.packet import Packet
 
 MARGIN = 30      # lề trái / phải / dưới của bàn cờ
@@ -38,6 +39,8 @@ class GameScene(BaseScene):
         else:
             self.grid = [["" for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)]
         self.is_spectator: bool = bool(init_data.get("is_spectator", False))
+        self.player_x = str(init_data.get("player_x", ""))  # tên người cầm X
+        self.player_o = str(init_data.get("player_o", ""))  # tên người cầm O
 
         # font nhỏ cho nhãn số hàng/cột
         self.small_font = pygame.font.SysFont("arial", 12)
@@ -49,7 +52,7 @@ class GameScene(BaseScene):
         lobby = getattr(app, "current_scene", None)
         self.my_name: str = getattr(lobby, "username", "")
         self.latest_players = list(getattr(lobby, "players", []))
-        self.latest_rooms = list(getattr(lobby, "active_rooms", []))
+        self.latest_rooms = list(getattr(lobby, "rooms", getattr(lobby, "active_rooms", [])))
         self.my_mark: str = self._detect_my_mark(init_data)  # "X", "O" hoặc "" (chưa biết)
         init_turn = init_data.get("current_turn", "X")
         if hasattr(init_turn, "value"):
@@ -63,6 +66,15 @@ class GameScene(BaseScene):
         self.notice = ""           # thông báo lỗi ngắn từ server
         self.notice_time = 0.0     # thời gian còn lại của thông báo
         self.leaving = False       # Đã gửi yêu cầu đầu hàng, chờ Server trả kết quả
+
+        # đồng hồ đếm ngược mỗi lượt (tuần 3), lấy từ GAME_START / FULL_STATE_SYNC / TURN_TIMER
+        raw_time = init_data.get("time_left")
+        self.time_left = raw_time if type(raw_time) is int else None
+
+        # chờ kết nối lại (tuần 3): đối thủ rớt mạng thì server giữ ghế 45s
+        self.offline_name = ""     # tên người đang mất kết nối, rỗng = không ai mất
+        self.offline_left = 0.0    # số giây còn lại để họ kết nối lại
+        self.lost_connection = False  # chính mình mất kết nối tới Server
 
     # Xác định quân cờ của mình từ gói GAME_START (nếu gói có thông tin)
     def _detect_my_mark(self, init_data: dict) -> str:
@@ -107,6 +119,8 @@ class GameScene(BaseScene):
     def _can_move(self, row: int, col: int) -> bool:
         if self.is_spectator or self.game_over or self.waiting:
             return False
+        if self.offline_name or self.lost_connection:
+            return False  # tạm dừng ván đấu trong lúc chờ kết nối lại
         if self.grid[row][col] != "":
             return False
         # đã biết quân của mình thì chỉ đánh khi tới lượt; chưa biết thì để server quyết định
@@ -138,6 +152,7 @@ class GameScene(BaseScene):
         lobby.is_logged_in = True
         lobby.players = self.latest_players
         lobby.active_rooms = self.latest_rooms
+        lobby.rooms = self.latest_rooms  # LobbyScene vẽ tab phòng từ thuộc tính rooms
         lobby.message = "Da ve sanh."
         pygame.key.stop_text_input()
         self.app.change_scene(lobby)
@@ -191,11 +206,23 @@ class GameScene(BaseScene):
             self.turn = d.get("next_turn", self.turn)
             self.waiting = False
             self.pending = None
+            self.time_left = TURN_TIME_LIMIT  # sang lượt mới, đồng hồ về lại 30s
+
+        # server phát mỗi giây: cập nhật số giây còn lại của lượt hiện tại
+        elif t == MsgType.TURN_TIMER:
+            left = d.get("time_left")
+            if type(left) is int:
+                self.time_left = left
+            turn = d.get("current_turn")
+            if turn in ("X", "O"):
+                self.turn = turn
 
         # server báo trận kết thúc: lưu kết quả, khóa bàn cờ
         elif t == MsgType.GAME_OVER:
             self.game_over = True
             self.waiting = False
+            self.time_left = None
+            self.offline_name = ""
             winner_raw = str(d.get("winner") or "")
             winner = strip_vn(winner_raw)
             reason = d.get("reason", "")
@@ -217,6 +244,42 @@ class GameScene(BaseScene):
             if self.leaving:
                 self._back_to_lobby()
 
+        # đối thủ rớt mạng: server tạm dừng đồng hồ và giữ ghế cho họ
+        elif t == MsgType.OPPONENT_DISCONNECTED:
+            name = str(d.get("username", ""))
+            if name and name != self.my_name:
+                left = d.get("time_left", d.get("timeout", RECONNECT_TIMEOUT))
+                self.offline_name = name
+                self.offline_left = float(left) if type(left) in (int, float) else float(RECONNECT_TIMEOUT)
+
+        # đối thủ đã quay lại: tiếp tục ván đấu
+        elif t == MsgType.OPPONENT_RECONNECTED:
+            name = str(d.get("username", ""))
+            if name and name == self.offline_name:
+                self.offline_name = ""
+                self.offline_left = 0.0
+                self._show_notice(f"{name} da ket noi lai")
+
+        # server gửi lại toàn bộ trạng thái ván đấu (vào lại phòng, khán giả vào giữa trận)
+        elif t == MsgType.FULL_STATE_SYNC:
+            board = d.get("board")
+            if (
+                isinstance(board, list)
+                and len(board) == BOARD_SIZE
+                and all(isinstance(row, list) and len(row) == BOARD_SIZE for row in board)
+            ):
+                self.grid = [row[:] for row in board]
+            turn = d.get("current_turn")
+            if turn in ("X", "O"):
+                self.turn = turn
+            left = d.get("time_left")
+            if type(left) is int:
+                self.time_left = left
+            self.waiting = False
+            self.pending = None
+            self.offline_name = ""
+            self.offline_left = 0.0
+
         # server từ chối nước đi (sai lượt, ô đã đánh...): hiện lỗi, mở khóa click
         elif t == MsgType.ERROR:
             self.waiting = False
@@ -228,6 +291,13 @@ class GameScene(BaseScene):
             self.latest_rooms = d.get("rooms", [])
 
     def update(self, dt: float) -> None:
+        # đếm ngược thời gian chờ đối thủ kết nối lại (server không phát từng giây)
+        if self.offline_name and self.offline_left > 0:
+            self.offline_left = max(0.0, self.offline_left - dt)
+        # chính mình rớt mạng thì khóa bàn cờ và báo người chơi
+        self.lost_connection = (
+            not self.game_over and not getattr(self.app.network, "connected", True)
+        )
         # đếm ngược để tự tắt thông báo lỗi sau vài giây
         if self.notice_time > 0:
             self.notice_time -= dt
@@ -240,6 +310,8 @@ class GameScene(BaseScene):
             return "Che do KHAN GIA", X_COLOR
         if self.game_over:
             return "Tran dau ket thuc", TEXT
+        if self.offline_name or self.lost_connection:
+            return "Van dau tam dung", X_COLOR
         if self.my_mark not in ("X", "O"):
             return f"Luot hien tai: {self.turn}", TEXT
         if self.turn == self.my_mark:
@@ -248,7 +320,10 @@ class GameScene(BaseScene):
 
     def draw(self, screen: pygame.Surface) -> None:
         screen.fill((245, 235, 220))
-        text = self.font.render(f"Phong dau: {self.room_id}", True, (20, 20, 20))
+        title = f"Phong dau: {self.room_id}"
+        if self.player_x and self.player_o:
+            title += f"   X: {strip_vn(self.player_x)}  vs  O: {strip_vn(self.player_o)}"
+        text = self.font.render(title, True, (20, 20, 20))
         screen.blit(text, (20, 20))
 
         cell = self._cell_size(screen.get_size())
@@ -289,11 +364,20 @@ class GameScene(BaseScene):
             mark_color = X_COLOR if self.my_mark == "X" else O_COLOR
             screen.blit(self.font.render(f"Quan cua ban: {self.my_mark}", True, mark_color),
                         (side_x, TOP + 30))
+        elif self.is_spectator and not self.game_over:
+            screen.blit(self.font.render(f"Luot hien tai: {self.turn}", True, TEXT),
+                        (side_x, TOP + 30))
         if self.hover and not self.is_spectator and not self.game_over:
             info = f"O: ({self.hover[0]}, {self.hover[1]})"
             screen.blit(self.font.render(info, True, TEXT), (side_x, TOP + 60))
         if self.notice:
             screen.blit(self.font.render(self.notice, True, X_COLOR), (side_x, TOP + 100))
+
+        # đồng hồ đếm ngược của lượt, còn dưới 10 giây thì đổi sang màu đỏ
+        if self.time_left is not None and not self.game_over:
+            clock_color = X_COLOR if self.time_left <= 10 else TEXT
+            screen.blit(self.font.render(f"Con lai: {self.time_left}s", True, clock_color),
+                        (side_x, TOP + 130))
 
         button = self._leave_button()
         pygame.draw.rect(screen, (190, 55, 55), button, border_radius=6)
@@ -307,6 +391,19 @@ class GameScene(BaseScene):
             label = "Thoat phong"
         button_text = self.font.render(label, True, (255, 255, 255))
         screen.blit(button_text, button_text.get_rect(center=button.center))
+
+        # thông báo chờ kết nối lại, đặt dưới nút thoát phòng
+        wait_y = TOP + 245
+        if self.lost_connection:
+            screen.blit(self.font.render("Ban mat ket noi Server", True, X_COLOR), (side_x, wait_y))
+            screen.blit(self.small_font.render(
+                f"Mo lai client, dang nhap cung ten trong {RECONNECT_TIMEOUT}s", True, TEXT),
+                (side_x, wait_y + 26))
+        elif self.offline_name and not self.game_over:
+            screen.blit(self.font.render(f"{strip_vn(self.offline_name)} mat ket noi", True, X_COLOR),
+                        (side_x, wait_y))
+            screen.blit(self.font.render(f"Cho ket noi lai: {math.ceil(self.offline_left)}s", True, TEXT),
+                        (side_x, wait_y + 26))
 
         # kết quả trận: dải chữ ở giữa bàn cờ
         if self.game_over and self.result_text:
